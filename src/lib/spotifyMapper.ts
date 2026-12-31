@@ -5,7 +5,7 @@ import {
   type SpotifyPlaylistItem,
   type SpotifyPublicPayload,
   type SpotifyTrackItem,
-} from '../types/spotify';
+} from '../types/spotify.js';
 
 export interface SpotifyApiImage {
   url?: string;

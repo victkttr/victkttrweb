@@ -1,4 +1,4 @@
-import type { GalleryItem, PinOrderMode } from '../types/gallery';
+import type { GalleryItem, PinOrderMode } from '../types/gallery.js';
 
 function createSeededRng(seed: number): () => number {
   let state = (Math.floor(seed) >>> 0) || 0x9e3779b9;

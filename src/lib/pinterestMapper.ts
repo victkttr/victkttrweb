@@ -3,7 +3,7 @@ import {
   type GalleryMediaType,
   type PinterestBoardSummary,
   type PinterestImportedPin,
-} from '../types/gallery';
+} from '../types/gallery.js';
 
 export const MAX_PINTEREST_PINS = BLUEPRINT_LIMITS.maxPinterestPins;
 export const PINTEREST_PIN_BASE_URL = 'https://www.pinterest.com/pin';

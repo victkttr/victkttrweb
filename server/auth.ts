@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import firebaseAppletConfig from '../firebase-applet-config.json';
+import firebaseAppletConfig from '../firebase-applet-config.json' with { type: 'json' };
 
 const FIREBASE_JWKS_URL = new URL(
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'

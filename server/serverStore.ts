@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import firebaseAppletConfig from '../firebase-applet-config.json';
+import firebaseAppletConfig from '../firebase-applet-config.json' with { type: 'json' };
 
 const KV_PREFIX = 'victkttr:';
 

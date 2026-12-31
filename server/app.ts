@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import multer from 'multer';
-import { requireAdminAuth, type AuthenticatedRequest } from './auth';
+import { requireAdminAuth, type AuthenticatedRequest } from './auth.js';
 import {
   PINTEREST_CONN_COOKIE_NAME,
   STATE_COOKIE_NAME,
@@ -15,7 +15,7 @@ import {
   getPinterestConnectionStatus,
   renderOAuthCallbackHtml,
   saveSelectedBoardIds,
-} from './pinterest';
+} from './pinterest.js';
 import {
   SPOTIFY_CALLBACK_PATH,
   SPOTIFY_CONN_COOKIE_NAME,
@@ -31,7 +31,7 @@ import {
   saveSpotifyVisiblePlaylistIds,
   syncSpotifyMusicTaste,
   syncSpotifyPlaylists,
-} from './spotify';
+} from './spotify.js';
 import {
   indexGalleryItemEmbedding,
   loadEmbeddingsIndex,
@@ -44,15 +44,15 @@ import {
   runGroundedReferenceSearch,
   startDeepResearchTask,
   getDeepResearchStatus,
-} from './gemini';
+} from './gemini.js';
 import {
   deleteLocalDevUpload,
   isValidUploadFileName,
   readUploadedImageForAi,
   saveLocalDevUpload,
   serveUploadedPhoto,
-} from './mediaStorage';
-import { MAX_PINTEREST_PINS } from '../src/lib/pinterestMapper';
+} from './mediaStorage.js';
+import { MAX_PINTEREST_PINS } from '../src/lib/pinterestMapper.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),

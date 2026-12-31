@@ -6,15 +6,15 @@ import {
   mapPinterestApiPin,
   type PinterestApiBoard,
   type PinterestApiPin,
-} from '../src/lib/pinterestMapper';
+} from '../src/lib/pinterestMapper.js';
 import type {
   PinterestBoardImportError,
   PinterestBoardSummary,
   PinterestConnectionStatus,
   PinterestImportedPin,
   PinterestImportResult,
-} from '../src/types/gallery';
-import { deleteStoreText, readStoreText, writeStoreText } from './serverStore';
+} from '../src/types/gallery.js';
+import { deleteStoreText, readStoreText, writeStoreText } from './serverStore.js';
 
 const CONNECTION_STORE_KEY = 'pinterest-connection.enc';
 

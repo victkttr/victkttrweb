@@ -1,16 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import vercelHandler from '../api/index';
-import { getAppUrl, getRedirectUri, createPinterestOAuthState, consumePinterestOAuthState } from './pinterest';
-import { getSpotifyRedirectUri, createSpotifyOAuthState, consumeSpotifyOAuthState } from './spotify';
-import { isAllowedFirebaseStorageUrl, getFirebaseStorageBucket } from './mediaStorage';
-import { getWritableDataDir } from './serverStore';
-import { sanitizeProfileForSave } from '../src/lib/profileHelpers';
-import { DEFAULT_SITE_PROFILE } from '../src/types/gallery';
+import vercelHandler from './vercelEntry.js';
+import { getAppUrl, getRedirectUri, createPinterestOAuthState, consumePinterestOAuthState } from './pinterest.js';
+import { getSpotifyRedirectUri, createSpotifyOAuthState, consumeSpotifyOAuthState } from './spotify.js';
+import { isAllowedFirebaseStorageUrl, getFirebaseStorageBucket } from './mediaStorage.js';
+import { getWritableDataDir } from './serverStore.js';
+import { sanitizeProfileForSave } from '../src/lib/profileHelpers.js';
+import { DEFAULT_SITE_PROFILE } from '../src/types/gallery.js';
 
 function startEphemeralServer(handler: http.RequestListener): Promise<{ server: http.Server; baseUrl: string }> {
   return new Promise((resolve) => {
@@ -25,7 +26,7 @@ function startEphemeralServer(handler: http.RequestListener): Promise<{ server: 
   });
 }
 
-test('vercel.json is valid and maps /api/*, /auth/*, and SPA fallback properly', () => {
+test('vercel.json is valid and maps api/index.mjs, /api/*, /auth/*, and SPA fallback properly', () => {
   const raw = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8');
   const parsed = JSON.parse(raw) as {
     buildCommand?: string;
@@ -36,8 +37,8 @@ test('vercel.json is valid and maps /api/*, /auth/*, and SPA fallback properly',
 
   assert.equal(parsed.buildCommand, 'npm run build');
   assert.equal(parsed.outputDirectory, 'dist');
-  assert.ok(parsed.functions?.['api/index.ts']);
-  assert.equal(parsed.functions?.['api/index.ts']?.maxDuration, 60);
+  assert.ok(parsed.functions?.['api/index.mjs']);
+  assert.equal(parsed.functions?.['api/index.mjs']?.maxDuration, 60);
 
   const rewrites = parsed.rewrites ?? [];
   assert.equal(rewrites[0]?.source, '/api/(.*)');
@@ -48,7 +49,75 @@ test('vercel.json is valid and maps /api/*, /auth/*, and SPA fallback properly',
   assert.equal(rewrites[2]?.destination, '/index.html');
 });
 
-test('api/index.ts exports a Vercel-compatible Express handler serving API, admin auth guard, OAuth callbacks, and legacy uploads', async () => {
+test('bundled api/index.mjs has zero local imports and runs in an isolated /var/task-like Node ESM environment', () => {
+  const bundlePath = path.resolve(process.cwd(), 'api', 'index.mjs');
+  assert.ok(fs.existsSync(bundlePath), 'Expected api/index.mjs to exist (run npm run build:api)');
+
+  const bundleCode = fs.readFileSync(bundlePath, 'utf8');
+  const localImportRegex =
+    /(?:^|\n)\s*(?:import|export)\b[^;\n]*\bfrom\s*['"](\.\.?\/[^'"]+)['"]|(?:^|\n)\s*import\s*['"](\.\.?\/[^'"]+)['"]/g;
+  const localMatches = [...bundleCode.matchAll(localImportRegex)];
+  assert.equal(localMatches.length, 0, `Unexpected local relative imports in api/index.mjs`);
+
+  // Simulate Vercel /var/task layout: ONLY api/index.mjs + node_modules (NO server/ or src/)
+  const simTaskDir = fs.mkdtempSync(path.join(os.tmpdir(), 'victkttr-var-task-'));
+  try {
+    fs.mkdirSync(path.join(simTaskDir, 'api'), { recursive: true });
+    fs.copyFileSync(bundlePath, path.join(simTaskDir, 'api', 'index.mjs'));
+    fs.symlinkSync(
+      path.resolve(process.cwd(), 'node_modules'),
+      path.join(simTaskDir, 'node_modules'),
+      'dir'
+    );
+
+    const probeScript = `
+      import http from 'node:http';
+      import { pathToFileURL } from 'node:url';
+
+      const mod = await import(pathToFileURL(${JSON.stringify(path.join(simTaskDir, 'api', 'index.mjs'))}).href);
+      if (typeof mod.default !== 'function') {
+        throw new Error('Default export of api/index.mjs is not an Express handler function');
+      }
+
+      const server = http.createServer(mod.default);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+      const base = 'http://127.0.0.1:' + port;
+
+      try {
+        const checks = [
+          ['/api/admin/session', 401],
+          ['/api/admin/pinterest/status', 401],
+          ['/api/admin/spotify/status', 401],
+          ['/api/spotify/public', 200],
+          ['/auth/callback?code=x&state=bad', 400],
+          ['/auth/spotify/callback?code=x&state=bad', 400],
+          ['/api/nonexistent-route', 404],
+        ];
+        for (const [route, expected] of checks) {
+          const res = await fetch(base + route);
+          if (res.status !== expected) {
+            throw new Error(route + ' returned ' + res.status + ' expected ' + expected);
+          }
+        }
+        console.log('ISOLATED_NODE_ESM_OK');
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    `;
+
+    const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', probeScript], {
+      cwd: simTaskDir,
+      env: { ...process.env, VERCEL: '1' },
+      encoding: 'utf8',
+    });
+    assert.match(stdout, /ISOLATED_NODE_ESM_OK/);
+  } finally {
+    fs.rmSync(simTaskDir, { recursive: true, force: true });
+  }
+});
+
+test('server/vercelEntry.ts exports a Vercel-compatible Express handler serving API, admin auth guard, OAuth callbacks, and legacy uploads', async () => {
   assert.equal(typeof vercelHandler, 'function');
   const { server, baseUrl } = await startEphemeralServer(vercelHandler);
 

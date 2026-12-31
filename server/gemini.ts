@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import { GoogleGenAI } from '@google/genai';
-import { rankBySimilarity } from '../src/lib/feedOrder';
-import type { GroundedSource } from '../src/types/gallery';
-import { readStoreText, writeStoreText } from './serverStore';
+import { rankBySimilarity } from '../src/lib/feedOrder.js';
+import type { GroundedSource } from '../src/types/gallery.js';
+import { readStoreText, writeStoreText } from './serverStore.js';
 
 const EMBEDDINGS_STORE_KEY = 'embeddings.json';
 

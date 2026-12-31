@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getAppUrl, getRedirectUri } from './pinterest';
+import { getAppUrl, getRedirectUri } from './pinterest.js';
 import {
   buildPublicSpotifyPayload,
   isValidSpotifyId,
@@ -10,7 +10,7 @@ import {
   type SpotifyApiArtist,
   type SpotifyApiPlaylist,
   type SpotifyApiTrack,
-} from '../src/lib/spotifyMapper';
+} from '../src/lib/spotifyMapper.js';
 import {
   createEmptySpotifySnapshot,
   createEmptySpotifyTaste,
@@ -19,13 +19,13 @@ import {
   type SpotifyPlaylistItem,
   type SpotifyPublicPayload,
   type SpotifyTimeRange,
-} from '../src/types/spotify';
+} from '../src/types/spotify.js';
 import {
   deleteStoreText,
   readPublicFirestoreJsonField,
   readStoreText,
   writeStoreText,
-} from './serverStore';
+} from './serverStore.js';
 
 const CONNECTION_STORE_KEY = 'spotify-connection.enc';
 const SNAPSHOT_STORE_KEY = 'spotify-snapshot.json';

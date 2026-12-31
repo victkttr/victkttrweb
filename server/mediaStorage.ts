@@ -2,8 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Response } from 'express';
-import firebaseAppletConfig from '../firebase-applet-config.json';
-import { getWritableDataDir, isVercelRuntime } from './serverStore';
+import firebaseAppletConfig from '../firebase-applet-config.json' with { type: 'json' };
+import { getWritableDataDir, isVercelRuntime } from './serverStore.js';
 
 export const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',
