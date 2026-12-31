@@ -62,6 +62,11 @@ test('bundled api/index.js has zero local imports and runs in an isolated /var/t
     /(?:^|\n)\s*(?:import|export)\b[^;\n]*\bfrom\s*['"](\.\.?\/[^'"]+)['"]|(?:^|\n)\s*import\s*['"](\.\.?\/[^'"]+)['"]/g;
   const localMatches = [...bundleCode.matchAll(localImportRegex)];
   assert.equal(localMatches.length, 0, `Unexpected local relative imports in api/index.js`);
+  assert.match(
+    bundleCode,
+    /(?:^|\n)export default [A-Za-z0-9_$]+;\s*$/,
+    'Expected api/index.js to contain an explicit `export default` statement'
+  );
 
   // Simulate Vercel /var/task layout: ONLY package.json (type:module) + api/index.js + data/uploads + node_modules (NO server/ or src/)
   const simTaskDir = fs.mkdtempSync(path.join(os.tmpdir(), 'victkttr-var-task-'));
