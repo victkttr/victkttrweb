@@ -88,7 +88,7 @@ export function PhotoManager({ items, onChanged }: PhotoManagerProps) {
       ]);
       setAspectRatio(ratio);
       setUploadedUrl(uploaded.imageUrl);
-      setStatusMessage('Fotografia carregada no servidor. Revise o preview antes de publicar.');
+      setStatusMessage('Fotografia enviada para o Vercel Blob. Revise o preview antes de publicar.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Falha ao enviar arquivo.');
     } finally {
@@ -305,7 +305,7 @@ export function PhotoManager({ items, onChanged }: PhotoManagerProps) {
                 {isUploading ? 'Enviando fotografia...' : 'Selecionar fotografia do dispositivo'}
               </span>
               <span className="text-[11px] text-neutral-500">
-                Armazenamento persistente no Firebase Storage + metadados no Firestore
+                Armazenamento persistente no Vercel Blob + metadados no Firestore
               </span>
               <input
                 type="file"

@@ -1,14 +1,19 @@
-import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { auth, FIREBASE_STORAGE_BUCKET, storage } from './firebase';
-import { classifyFirebaseStorageError } from './storageDiagnostics';
+import { put as vercelBlobClientPut } from '@vercel/blob/client';
+import { auth } from './firebase';
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+const DIRECT_BACKEND_UPLOAD_LIMIT_BYTES = 4 * 1024 * 1024;
+
 const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',
   'image/png': '.png',
   'image/webp': '.webp',
   'image/avif': '.avif',
 };
+
+const VERCEL_BLOB_HOST_PATTERN = /^[a-z0-9-]+\.public\.blob\.vercel-storage\.com$/i;
+const VERCEL_BLOB_UPLOAD_PATH_PATTERN = /^\/uploads\/[a-z0-9._-]+\.(jpg|jpeg|png|webp|avif)$/i;
+const LEGACY_LOCAL_UPLOAD_PATTERN = /^\/api\/uploads\/([a-f0-9-]{36}\.(jpg|png|webp|avif))$/i;
 
 async function getBearerHeader(): Promise<Record<string, string>> {
   const user = auth.currentUser;
@@ -17,20 +22,6 @@ async function getBearerHeader(): Promise<Record<string, string>> {
   }
   const token = await user.getIdToken();
   return { Authorization: `Bearer ${token}` };
-}
-
-function generateUploadUuid(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes);
-  }
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function resolveMimeType(file: File): string {
@@ -45,29 +36,23 @@ function resolveMimeType(file: File): string {
   return '';
 }
 
-export function extractFirebaseStorageObjectPath(imageUrl: string): string | null {
-  if (!FIREBASE_STORAGE_BUCKET || !imageUrl) return null;
+export function isVercelBlobUploadUrl(imageUrl: string): boolean {
+  if (!imageUrl) return false;
   try {
-    const parsed = new URL(imageUrl);
-    if (parsed.protocol !== 'https:') return null;
-    if (parsed.hostname === 'firebasestorage.googleapis.com') {
-      const prefixRaw = `/v0/b/${FIREBASE_STORAGE_BUCKET}/o/`;
-      const prefixEncoded = `/v0/b/${encodeURIComponent(FIREBASE_STORAGE_BUCKET)}/o/`;
-      let encodedPath = '';
-      if (parsed.pathname.startsWith(prefixRaw)) {
-        encodedPath = parsed.pathname.slice(prefixRaw.length);
-      } else if (parsed.pathname.startsWith(prefixEncoded)) {
-        encodedPath = parsed.pathname.slice(prefixEncoded.length);
-      } else {
-        return null;
-      }
-      const decoded = decodeURIComponent(encodedPath);
-      return /^uploads\/[a-f0-9-]{36}\.(jpg|png|webp|avif)$/i.test(decoded) ? decoded : null;
-    }
-    return null;
+    const parsed = new URL(imageUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password || parsed.port) return false;
+    return (
+      VERCEL_BLOB_HOST_PATTERN.test(parsed.hostname) &&
+      VERCEL_BLOB_UPLOAD_PATH_PATTERN.test(parsed.pathname)
+    );
   } catch {
-    return null;
+    return false;
   }
+}
+
+export function isLegacyLocalUploadUrl(imageUrl: string): boolean {
+  return LEGACY_LOCAL_UPLOAD_PATTERN.test((imageUrl || '').trim());
 }
 
 export async function adminFetchJson<T>(
@@ -98,95 +83,15 @@ export async function adminFetchJson<T>(
   return data;
 }
 
-/**
- * Uploads an image directly to Firebase Storage (`uploads/<uuid>.<ext>`) for durable
- * serverless hosting on Vercel (supports up to 15 MB). Automatically falls back to
- * `/api/admin/upload` only in non-Vercel environments (local dev / Cloud Run) when
- * Firebase Storage is not yet provisioned.
- */
-export async function adminUploadImage(file: File): Promise<{
+async function uploadViaBackendMultipart(
+  file: File,
+  fallbackMimeType: string
+): Promise<{
   imageUrl: string;
   fileName: string;
   mimeType: string;
   sizeBytes: number;
 }> {
-  if (!auth.currentUser) {
-    throw new Error('Autenticação administrativa necessária.');
-  }
-
-  const mimeType = resolveMimeType(file);
-  if (!mimeType || !ALLOWED_MIME_TO_EXT[mimeType]) {
-    throw new Error('Formato não suportado. Envie imagens JPG, PNG, WebP ou AVIF válidas.');
-  }
-  if (file.size <= 0 || file.size > MAX_IMAGE_BYTES) {
-    throw new Error('A imagem deve ter no máximo 15 MB.');
-  }
-
-  const ext = ALLOWED_MIME_TO_EXT[mimeType];
-  const fileName = `${generateUploadUuid()}${ext}`;
-
-  // Primary persistent path: Firebase Storage
-  if (FIREBASE_STORAGE_BUCKET) {
-    try {
-      const storageRef = ref(storage, `uploads/${fileName}`);
-      await uploadBytes(storageRef, file, {
-        contentType: mimeType,
-        cacheControl: 'public, max-age=31536000, immutable',
-      });
-      const downloadUrl = await getDownloadURL(storageRef);
-      return {
-        imageUrl: downloadUrl,
-        fileName,
-        mimeType,
-        sizeBytes: file.size,
-      };
-    } catch (storageErr) {
-      const diagnosis = classifyFirebaseStorageError(storageErr, FIREBASE_STORAGE_BUCKET);
-
-      // Fallback to local server upload in non-Vercel environments (local dev / Cloud Run)
-      const headers = await getBearerHeader();
-      const formData = new FormData();
-      formData.append('photo', file);
-
-      const res = await fetch('/api/admin/upload', {
-        method: 'POST',
-        headers,
-        body: formData,
-        credentials: 'include',
-      }).catch(() => null);
-
-      if (res && res.ok) {
-        const data = (await res.json().catch(() => ({}))) as {
-          imageUrl?: string;
-          fileName?: string;
-          mimeType?: string;
-          sizeBytes?: number;
-        };
-        if (data.imageUrl && data.fileName) {
-          return {
-            imageUrl: data.imageUrl,
-            fileName: data.fileName,
-            mimeType: data.mimeType || mimeType,
-            sizeBytes: data.sizeBytes || file.size,
-          };
-        }
-      }
-
-      // Safe structured diagnostic log (no tokens, credentials, or user PII)
-      console.error('[upload] Firebase Storage upload failed', {
-        bucket: FIREBASE_STORAGE_BUCKET,
-        code: diagnosis.code,
-        httpStatus: diagnosis.httpStatus,
-        fallbackHttpStatus: res?.status ?? null,
-        mimeType,
-        sizeBytes: file.size,
-      });
-
-      throw new Error(diagnosis.userMessage);
-    }
-  }
-
-  // Fallback when no storageBucket is configured
   const headers = await getBearerHeader();
   const formData = new FormData();
   formData.append('photo', file);
@@ -206,36 +111,116 @@ export async function adminUploadImage(file: File): Promise<{
     error?: string;
   };
 
+  if (res.status === 413) {
+    throw new Error('A imagem excede o limite permitido pela requisição.');
+  }
+
   if (!res.ok || !data.imageUrl || !data.fileName) {
-    throw new Error(data.error || 'Falha ao enviar imagem.');
+    throw new Error(data.error || `Falha ao enviar imagem (HTTP ${res.status}).`);
   }
 
   return {
     imageUrl: data.imageUrl,
     fileName: data.fileName,
-    mimeType: data.mimeType || mimeType,
+    mimeType: data.mimeType || fallbackMimeType,
     sizeBytes: data.sizeBytes || file.size,
   };
 }
 
 /**
- * Deletes an uploaded image from Firebase Storage and/or legacy `/api/uploads/:filename`.
+ * Uploads an image to Vercel Blob via protected backend routes:
+ * - Files up to 4 MB: direct multipart POST to `/api/admin/upload` (server verifies
+ *   admin auth + file magic bytes and writes via `BLOB_READ_WRITE_TOKEN`).
+ * - Files between 4 MB and 15 MB: requests a short-lived, single-file scoped token
+ *   from `/api/admin/blob/client-token` and uploads directly to Vercel Blob to avoid
+ *   Vercel's 4.5 MB Serverless Function payload limit (`BLOB_READ_WRITE_TOKEN` stays on server).
+ */
+export async function adminUploadImage(file: File): Promise<{
+  imageUrl: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}> {
+  if (!auth.currentUser) {
+    throw new Error('Autenticação administrativa necessária.');
+  }
+
+  const mimeType = resolveMimeType(file);
+  if (!mimeType || !ALLOWED_MIME_TO_EXT[mimeType]) {
+    throw new Error('Formato não suportado. Envie imagens JPG, PNG, WebP ou AVIF válidas.');
+  }
+  if (file.size <= 0 || file.size > MAX_IMAGE_BYTES) {
+    throw new Error('A imagem deve ter no máximo 15 MB.');
+  }
+
+  // Large files (> 4 MB) use a server-authorized short-lived client token so they never hit
+  // Vercel's 4.5 MB serverless request payload ceiling while keeping BLOB_READ_WRITE_TOKEN private.
+  if (file.size > DIRECT_BACKEND_UPLOAD_LIMIT_BYTES) {
+    const headers: Record<string, string> = {
+      ...(await getBearerHeader()),
+      'Content-Type': 'application/json',
+    };
+
+    const tokenRes = await fetch('/api/admin/blob/client-token', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        contentType: mimeType,
+        sizeBytes: file.size,
+      }),
+      credentials: 'include',
+    });
+
+    const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+      clientToken?: string;
+      pathname?: string;
+      fileName?: string;
+      contentType?: string;
+      code?: string;
+      error?: string;
+    };
+
+    if (tokenRes.ok && tokenData.clientToken && tokenData.pathname && tokenData.fileName) {
+      const blob = await vercelBlobClientPut(tokenData.pathname, file, {
+        access: 'public',
+        token: tokenData.clientToken,
+        contentType: tokenData.contentType || mimeType,
+        multipart: file.size > 5 * 1024 * 1024,
+      });
+
+      return {
+        imageUrl: blob.url,
+        fileName: tokenData.fileName,
+        mimeType: tokenData.contentType || mimeType,
+        sizeBytes: file.size,
+      };
+    }
+
+    // Outside Vercel (local dev / Cloud Run without BLOB_READ_WRITE_TOKEN), allow local fallback
+    if (tokenRes.status === 503 && tokenData.code === 'BLOB_NOT_CONFIGURED') {
+      return uploadViaBackendMultipart(file, mimeType);
+    }
+
+    throw new Error(tokenData.error || `Falha ao autorizar envio da imagem (HTTP ${tokenRes.status}).`);
+  }
+
+  // Standard path (<= 4 MB): direct multipart POST to protected backend -> Vercel Blob
+  return uploadViaBackendMultipart(file, mimeType);
+}
+
+/**
+ * Origin-aware deletion: removes ONLY files hosted on Vercel Blob (`/uploads/...`) or
+ * legacy `/api/uploads/<uuid>.<ext>`. Safely ignores Pinterest or other external URLs.
  */
 export async function adminDeleteUploadedImage(imageUrl: string): Promise<void> {
-  const storagePath = extractFirebaseStorageObjectPath(imageUrl);
-  if (storagePath) {
-    await deleteObject(ref(storage, storagePath)).catch(() => {});
+  const trimmed = (imageUrl || '').trim();
+  if (!trimmed) return;
+
+  if (!isVercelBlobUploadUrl(trimmed) && !isLegacyLocalUploadUrl(trimmed)) {
     return;
   }
 
-  const fileMatch = imageUrl.match(/^\/api\/uploads\/([a-f0-9-]{36}\.(jpg|png|webp|avif))$/i);
-  if (fileMatch) {
-    const fileName = fileMatch[1];
-    await Promise.all([
-      adminFetchJson(`/api/admin/upload/${encodeURIComponent(fileName)}`, {
-        method: 'DELETE',
-      }).catch(() => {}),
-      deleteObject(ref(storage, `uploads/${fileName}`)).catch(() => {}),
-    ]);
-  }
+  await adminFetchJson(`/api/admin/upload?url=${encodeURIComponent(trimmed)}`, {
+    method: 'DELETE',
+  }).catch(() => {});
 }

@@ -46,17 +46,22 @@ import {
   getDeepResearchStatus,
 } from './gemini.js';
 import {
+  MAX_UPLOAD_IMAGE_BYTES,
+  createVercelBlobClientUploadToken,
   deleteLocalDevUpload,
+  deleteUploadedMediaByUrl,
+  isBlobStorageConfigured,
   isValidUploadFileName,
   readUploadedImageForAi,
   saveLocalDevUpload,
   serveUploadedPhoto,
+  uploadImageToVercelBlob,
 } from './mediaStorage.js';
 import { MAX_PINTEREST_PINS } from '../src/lib/pinterestMapper.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 },
+  limits: { fileSize: MAX_UPLOAD_IMAGE_BYTES },
 });
 
 const STATE_COOKIE_BASE = {
@@ -114,6 +119,10 @@ function readCookieString(req: express.Request, name: string): string | undefine
 
 export interface CreateApiAppOptions {
   mountApiNotFound?: boolean;
+  adminAuthMiddleware?: express.RequestHandler;
+  uploadToBlob?: typeof uploadImageToVercelBlob;
+  createBlobClientToken?: typeof createVercelBlobClientUploadToken;
+  deleteMediaByUrl?: typeof deleteUploadedMediaByUrl;
 }
 
 /**
@@ -122,7 +131,13 @@ export interface CreateApiAppOptions {
  * and composed with Vite/static serving in `server.ts`.
  */
 export function createApiApp(options: CreateApiAppOptions = {}): express.Express {
-  const { mountApiNotFound = true } = options;
+  const {
+    mountApiNotFound = true,
+    adminAuthMiddleware = requireAdminAuth,
+    uploadToBlob = uploadImageToVercelBlob,
+    createBlobClientToken = createVercelBlobClientUploadToken,
+    deleteMediaByUrl = deleteUploadedMediaByUrl,
+  } = options;
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
@@ -495,24 +510,64 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     res.json({ snapshot });
   });
 
-  // Upload photo (local dev fallback; on Vercel, frontend uploads directly to Firebase Storage)
-  app.post(
-    '/api/admin/upload',
-    requireAdminAuth,
-    upload.single('photo'),
-    (req: AuthenticatedRequest, res) => {
+  // Upload photo directly through protected backend -> Vercel Blob (or local dev fallback outside Vercel)
+  app.post('/api/admin/upload', adminAuthMiddleware, (req: AuthenticatedRequest, res) => {
+    upload.single('photo')(req, res, async (multerErr: unknown) => {
+      if (multerErr) {
+        const isTooLarge =
+          multerErr instanceof multer.MulterError && multerErr.code === 'LIMIT_FILE_SIZE';
+        res.status(isTooLarge ? 413 : 400).json({
+          error: isTooLarge
+            ? 'A imagem excede o limite máximo de 15 MB.'
+            : 'Falha ao processar o arquivo enviado.',
+        });
+        return;
+      }
+
       if (!req.file) {
         res.status(400).json({ error: 'Nenhum arquivo enviado.' });
         return;
       }
 
       try {
-        const uploaded = saveLocalDevUpload(req.file.buffer);
+        const uploaded = isBlobStorageConfigured()
+          ? await uploadToBlob(req.file.buffer)
+          : saveLocalDevUpload(req.file.buffer);
         res.json(uploaded);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Falha ao salvar imagem.';
-        if (message.startsWith('STORAGE_REQUIRED:')) {
-          res.status(503).json({ error: message.replace(/^STORAGE_REQUIRED:\s*/, '') });
+        if (message.startsWith('BLOB_NOT_CONFIGURED:')) {
+          res.status(503).json({
+            code: 'BLOB_NOT_CONFIGURED',
+            error: message.replace(/^BLOB_NOT_CONFIGURED:\s*/, ''),
+          });
+          return;
+        }
+        res.status(400).json({ error: message });
+      }
+    });
+  });
+
+  // Mint short-lived, single-file Vercel Blob upload token for large photos (> 4 MB up to 15 MB)
+  // Strictly admin-authenticated; BLOB_READ_WRITE_TOKEN never leaves the server.
+  app.post(
+    '/api/admin/blob/client-token',
+    adminAuthMiddleware,
+    async (req: AuthenticatedRequest, res) => {
+      const contentType = typeof req.body?.contentType === 'string' ? req.body.contentType : '';
+      const sizeBytes = typeof req.body?.sizeBytes === 'number' ? req.body.sizeBytes : 0;
+
+      try {
+        const issued = await createBlobClientToken({ contentType, sizeBytes });
+        res.json(issued);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Não foi possível autorizar o envio da imagem.';
+        if (message.startsWith('BLOB_NOT_CONFIGURED:')) {
+          res.status(503).json({
+            code: 'BLOB_NOT_CONFIGURED',
+            error: message.replace(/^BLOB_NOT_CONFIGURED:\s*/, ''),
+          });
           return;
         }
         res.status(400).json({ error: message });
@@ -520,7 +575,30 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     }
   );
 
-  // Delete an uploaded photo file securely (local dev fallback)
+  // Origin-aware secure deletion (Vercel Blob `/uploads/` or legacy local dev upload; safely skips Pinterest/external)
+  app.delete('/api/admin/upload', adminAuthMiddleware, async (req, res) => {
+    const rawUrl =
+      typeof req.query['url'] === 'string'
+        ? req.query['url']
+        : typeof req.body?.imageUrl === 'string'
+        ? req.body.imageUrl
+        : '';
+
+    if (!rawUrl.trim()) {
+      res.status(400).json({ error: 'URL da imagem não informada.' });
+      return;
+    }
+
+    try {
+      const result = await deleteMediaByUrl(rawUrl);
+      res.json(result);
+    } catch (err) {
+      console.error('[blob] Failed to delete uploaded media:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Não foi possível remover o arquivo do armazenamento.' });
+    }
+  });
+
+  // Delete a legacy uploaded photo file securely by filename (local dev / Cloud Run fallback)
   app.delete('/api/admin/upload/:filename', requireAdminAuth, (req, res) => {
     const rawName = String(req.params.filename || '');
     if (!isValidUploadFileName(rawName)) {
@@ -532,7 +610,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     res.json({ deleted: true });
   });
 
-  // Admin AI: Suggest editorial title, caption, and tags from an uploaded image (Firebase Storage or legacy /api/uploads)
+  // Admin AI: Suggest editorial title, caption, and tags from an uploaded image (Vercel Blob, legacy /api/uploads, or Firebase Storage)
   app.post('/api/admin/ai/caption', requireAdminAuth, async (req, res) => {
     const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl : '';
     const existingNotes = typeof req.body?.existingNotes === 'string' ? req.body.existingNotes : '';
@@ -540,7 +618,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     const loaded = await readUploadedImageForAi(imageUrl);
     if (!loaded) {
       res.status(400).json({
-        error: 'Envie uma fotografia salva no Firebase Storage ou na galeria para análise visual.',
+        error: 'Envie uma fotografia salva no Vercel Blob ou na galeria para análise visual.',
       });
       return;
     }
