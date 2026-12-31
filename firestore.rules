@@ -1,0 +1,287 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'victorhugo.jesusbraga01@gmail.com' &&
+          request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidTags(tags) {
+      return tags is list &&
+        tags.size() <= 10 &&
+        (tags.size() == 0 || (tags[0] is string && tags[0].size() <= 40));
+    }
+
+    function isValidExternalLink(link) {
+      return link is map &&
+        link.keys().hasAll(['label', 'url']) &&
+        link.keys().hasOnly(['label', 'url']) &&
+        isValidString(link.label, 1, 40) &&
+        isValidString(link.url, 8, 300) &&
+        link.url.matches('^https?://.*');
+    }
+
+    function isValidExternalLinks(links) {
+      return links is list &&
+        links.size() <= 5 &&
+        (links.size() < 1 || isValidExternalLink(links[0])) &&
+        (links.size() < 2 || isValidExternalLink(links[1])) &&
+        (links.size() < 3 || isValidExternalLink(links[2])) &&
+        (links.size() < 4 || isValidExternalLink(links[3])) &&
+        (links.size() < 5 || isValidExternalLink(links[4]));
+    }
+
+    function isValidSiteProfile(data) {
+      return data.keys().hasAll([
+          'handle',
+          'displayName',
+          'bio',
+          'headerNote',
+          'aboutDescription',
+          'avatarUrl',
+          'instagramHandle',
+          'pinterestHandle',
+          'externalLinks',
+          'feedColumns',
+          'showHoverTitles',
+          'showFooterInstagram',
+          'pinOrderMode',
+          'pinShuffleSeed',
+          'lastPinterestSyncAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'handle',
+          'displayName',
+          'bio',
+          'headerNote',
+          'aboutDescription',
+          'avatarUrl',
+          'instagramHandle',
+          'pinterestHandle',
+          'externalLinks',
+          'feedColumns',
+          'showHoverTitles',
+          'showFooterInstagram',
+          'pinOrderMode',
+          'pinShuffleSeed',
+          'lastPinterestSyncAt',
+          'updatedAt'
+        ]) &&
+        isValidString(data.handle, 1, 40) &&
+        data.handle.matches('^[a-zA-Z0-9._\\-]+$') &&
+        isValidString(data.displayName, 1, 80) &&
+        isValidString(data.bio, 0, 280) &&
+        isValidString(data.headerNote, 0, 120) &&
+        isValidString(data.aboutDescription, 0, 500) &&
+        isValidString(data.avatarUrl, 0, 500) &&
+        isValidString(data.instagramHandle, 0, 40) &&
+        data.instagramHandle.matches('^[a-zA-Z0-9._]*$') &&
+        isValidString(data.pinterestHandle, 0, 40) &&
+        data.pinterestHandle.matches('^[a-zA-Z0-9._\\-]*$') &&
+        isValidExternalLinks(data.externalLinks) &&
+        data.feedColumns in ['compact', 'balanced', 'editorial'] &&
+        data.showHoverTitles is bool &&
+        data.showFooterInstagram is bool &&
+        data.pinOrderMode in ['chronological', 'random'] &&
+        data.pinShuffleSeed is number &&
+        data.pinShuffleSeed >= 0 &&
+        data.pinShuffleSeed <= 2147483647 &&
+        isValidString(data.lastPinterestSyncAt, 0, 64) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGalleryItem(data) {
+      return data.keys().hasAll([
+          'type',
+          'visibility',
+          'title',
+          'caption',
+          'imageUrl',
+          'mediaType',
+          'videoUrl',
+          'aspectRatio',
+          'location',
+          'cameraInfo',
+          'pinterestPinId',
+          'pinterestUrl',
+          'sourceUrl',
+          'boardId',
+          'boardName',
+          'capturedAt',
+          'sortOrder',
+          'tags',
+          'ownerId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'type',
+          'visibility',
+          'title',
+          'caption',
+          'imageUrl',
+          'mediaType',
+          'videoUrl',
+          'aspectRatio',
+          'location',
+          'cameraInfo',
+          'pinterestPinId',
+          'pinterestUrl',
+          'sourceUrl',
+          'boardId',
+          'boardName',
+          'capturedAt',
+          'sortOrder',
+          'tags',
+          'ownerId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.type in ['photo', 'pinterest_pin'] &&
+        data.visibility in ['published', 'draft'] &&
+        isValidString(data.title, 0, 160) &&
+        isValidString(data.caption, 0, 1000) &&
+        isValidString(data.imageUrl, 0, 1000) &&
+        data.mediaType in ['image', 'video'] &&
+        isValidString(data.videoUrl, 0, 1000) &&
+        data.aspectRatio is number &&
+        data.aspectRatio >= 0.2 &&
+        data.aspectRatio <= 4.0 &&
+        isValidString(data.location, 0, 120) &&
+        isValidString(data.cameraInfo, 0, 120) &&
+        isValidString(data.pinterestPinId, 0, 64) &&
+        data.pinterestPinId.matches('^[a-zA-Z0-9_\\-]*$') &&
+        isValidString(data.pinterestUrl, 0, 500) &&
+        isValidString(data.sourceUrl, 0, 500) &&
+        isValidString(data.boardId, 0, 64) &&
+        isValidString(data.boardName, 0, 120) &&
+        isValidString(data.capturedAt, 0, 40) &&
+        data.sortOrder is number &&
+        data.sortOrder >= 0 &&
+        data.sortOrder <= 1000000 &&
+        isValidTags(data.tags) &&
+        isValidString(data.ownerId, 1, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Public editorial profile singleton (no PII)
+    match /site_profile/{profileId} {
+      allow get: if isValidId(profileId) && profileId == 'main';
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidId(profileId) &&
+        profileId == 'main' &&
+        isValidSiteProfile(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isSignedIn() &&
+        isValidId(profileId) &&
+        profileId == 'main' &&
+        isValidSiteProfile(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'handle',
+          'displayName',
+          'bio',
+          'headerNote',
+          'aboutDescription',
+          'avatarUrl',
+          'instagramHandle',
+          'pinterestHandle',
+          'externalLinks',
+          'feedColumns',
+          'showHoverTitles',
+          'showFooterInstagram',
+          'pinOrderMode',
+          'pinShuffleSeed',
+          'lastPinterestSyncAt',
+          'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if false;
+    }
+
+    // Unified gallery feed: public reads strictly restricted to published items
+    match /gallery_items/{itemId} {
+      allow get: if isValidId(itemId) && (
+        existing().visibility == 'published' ||
+        isAdmin()
+      );
+      allow list: if resource.data.visibility == 'published' || isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(itemId) &&
+        isValidGalleryItem(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isSignedIn() &&
+        isValidId(itemId) &&
+        isValidGalleryItem(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().type == existing().type &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'visibility',
+          'title',
+          'caption',
+          'imageUrl',
+          'mediaType',
+          'videoUrl',
+          'aspectRatio',
+          'location',
+          'cameraInfo',
+          'pinterestPinId',
+          'pinterestUrl',
+          'sourceUrl',
+          'boardId',
+          'boardName',
+          'capturedAt',
+          'sortOrder',
+          'tags',
+          'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(itemId) && isAdmin();
+    }
+
+    // Admin lookup records (read self only, no client writes)
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, write: if false;
+    }
+  }
+}

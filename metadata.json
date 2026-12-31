@@ -1,0 +1,6 @@
+{
+  "name": "victkttr",
+  "description": "Galeria digital pessoal minimalista de Victor Braga (@victkttr) reunindo fotografia editorial e Pins integrados do Pinterest.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
