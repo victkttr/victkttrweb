@@ -16,11 +16,11 @@ const MAX_AI_IMAGE_BYTES = 10 * 1024 * 1024;
 const UPLOAD_FILENAME_PATTERN = /^[a-f0-9-]{36}\.(jpg|png|webp|avif)$/i;
 
 export function getFirebaseStorageBucket(): string {
-  return (
+  const raw =
     process.env['FIREBASE_STORAGE_BUCKET']?.trim() ||
     firebaseAppletConfig.storageBucket ||
-    ''
-  );
+    '';
+  return raw.replace(/^gs:\/\//i, '').replace(/\/+$/, '');
 }
 
 export function getLegacyUploadsDir(): string {

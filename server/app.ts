@@ -203,6 +203,11 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
 
     const stateResult = consumeSpotifyOAuthState(state, stateNonce);
     if (!code || !stateResult.valid) {
+      console.warn('[spotify] OAuth callback rejected', {
+        hasCode: Boolean(code),
+        hasState: Boolean(state),
+        hasStateNonceCookie: Boolean(stateNonce),
+      });
       res
         .status(400)
         .type('html')
@@ -424,6 +429,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
         err instanceof Error
           ? err.message
           : 'Não foi possível iniciar a conexão OAuth com o Spotify.';
+      console.warn('[spotify] auth-url failed', { message });
       res.status(400).json({ error: message });
     }
   });

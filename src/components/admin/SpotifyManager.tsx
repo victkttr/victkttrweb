@@ -68,6 +68,8 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const onStatusChangedRef = useRef(onStatusChanged);
+  onStatusChangedRef.current = onStatusChanged;
 
   const callbackUrlDisplay =
     typeof window !== 'undefined'
@@ -81,21 +83,22 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
     }
   }, []);
 
-  const applyStatus = useCallback(
-    (next: SpotifyConnectionStatus) => {
-      setStatus(next);
-      setVisibleIds(next.snapshot?.visiblePlaylistIds ?? []);
-      onStatusChanged?.(next);
-    },
-    [onStatusChanged]
-  );
+  const applyStatus = useCallback((next: SpotifyConnectionStatus) => {
+    setStatus(next);
+    setVisibleIds(next.snapshot?.visiblePlaylistIds ?? []);
+    onStatusChangedRef.current?.(next);
+  }, []);
 
   const loadStatus = useCallback(async () => {
     setIsLoadingStatus(true);
     try {
       const next = await adminFetchJson<SpotifyConnectionStatus>('/api/admin/spotify/status');
       applyStatus(next);
+      setErrorMessage('');
     } catch (err) {
+      console.error('[spotify] Failed to load connection status', {
+        message: err instanceof Error ? err.message : String(err),
+      });
       setErrorMessage(
         err instanceof Error ? err.message : 'Falha ao consultar estado da integração Spotify.'
       );
@@ -146,17 +149,23 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
     setStatusMessage('');
     setIsConnecting(true);
 
+    // Open popup synchronously inside the user click gesture so browsers never block it during serverless cold starts
+    const popup = window.open('about:blank', 'spotify_oauth', 'width=560,height=720');
+    if (!popup) {
+      setIsConnecting(false);
+      setErrorMessage(
+        'Pop-up bloqueado pelo navegador. Autorize pop-ups para este endereço e tente novamente.'
+      );
+      return;
+    }
+
     try {
       const { url } = await adminFetchJson<{ url: string }>('/api/admin/spotify/auth-url');
-      // Open Spotify's official OAuth authorize URL directly in the popup
-      const popup = window.open(url, 'spotify_oauth', 'width=560,height=720');
-      if (!popup) {
+      if (popup.closed) {
         setIsConnecting(false);
-        setErrorMessage(
-          'Pop-up bloqueado pelo navegador. Autorize pop-ups para este endereço e tente novamente.'
-        );
         return;
       }
+      popup.location.href = url;
 
       popupRef.current = popup;
       stopPopupPolling();
@@ -176,7 +185,13 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
         }
       }, 500);
     } catch (err) {
+      if (!popup.closed) {
+        popup.close();
+      }
       setIsConnecting(false);
+      console.error('[spotify] Failed to start OAuth flow', {
+        message: err instanceof Error ? err.message : String(err),
+      });
       setErrorMessage(
         err instanceof Error ? err.message : 'Não foi possível iniciar o OAuth do Spotify.'
       );
@@ -418,15 +433,27 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
 
           <div className="flex flex-wrap items-center gap-2.5">
             {!status?.connected ? (
-              <button
-                type="button"
-                onClick={() => void handleConnectSpotify()}
-                disabled={isConnecting || isLoadingStatus || !status?.configured}
-                className="inline-flex items-center gap-2 px-5 py-2.5 bg-black text-white text-xs uppercase tracking-[0.14em] hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-40"
-              >
-                <Link2 className="w-3.5 h-3.5" />
-                <span>{isConnecting ? 'Aguardando Spotify...' : 'Conectar Spotify'}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void loadStatus()}
+                  disabled={isLoadingStatus}
+                  aria-label="Reverificar variáveis e estado da conexão Spotify"
+                  title="Reverificar conexão"
+                  className="p-2.5 border border-neutral-200 text-neutral-600 hover:border-black hover:text-black transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingStatus ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConnectSpotify()}
+                  disabled={isConnecting || isLoadingStatus || !status?.configured}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-black text-white text-xs uppercase tracking-[0.14em] hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>{isConnecting ? 'Aguardando Spotify...' : 'Conectar Spotify'}</span>
+                </button>
+              </>
             ) : (
               <>
                 <button
@@ -524,7 +551,11 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
                 ? `SPOTIFY_CLIENT_ID e SECRET ativos${
                     status.hasRefreshToken ? ' · Refresh automático ativo' : ''
                   }`
-                : 'Aguardando SPOTIFY_CLIENT_ID e SPOTIFY_CLIENT_SECRET'}
+                : status
+                ? `CLIENT_ID: ${status.hasClientId ? 'OK' : 'Ausente'} · CLIENT_SECRET: ${
+                    status.hasClientSecret ? 'OK' : 'Ausente'
+                  }`
+                : 'Consultando variáveis do servidor...'}
             </p>
           </div>
         </div>
@@ -556,6 +587,12 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
           <code className="block bg-neutral-50 border border-neutral-200 px-3 py-2 text-[11px] font-mono text-neutral-800 break-all">
             {callbackUrlDisplay}
           </code>
+          {status?.redirectUri && status.redirectUri !== callbackUrlDisplay && (
+            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2">
+              Atenção: o servidor está usando <code className="font-mono">{status.redirectUri}</code>{' '}
+              (verifique a variável <code className="font-mono">APP_URL</code> na Vercel).
+            </p>
+          )}
 
           {!status?.configured && !isLoadingStatus && (
             <div className="bg-neutral-50 border border-neutral-200 p-4 text-xs text-neutral-600 space-y-1.5 leading-relaxed">
@@ -567,9 +604,11 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
                 enquanto o app estiver em Development Mode.
               </p>
               <p>
-                2. Em <span className="font-medium text-black">Settings → Secrets</span>, adicione{' '}
-                <code className="font-mono text-black">SPOTIFY_CLIENT_ID</code> e{' '}
-                <code className="font-mono text-black">SPOTIFY_CLIENT_SECRET</code>.
+                2. Nas variáveis de ambiente do servidor (Vercel{' '}
+                <span className="font-medium text-black">Settings → Environment Variables</span>),
+                confirme <code className="font-mono text-black">SPOTIFY_CLIENT_ID</code> e{' '}
+                <code className="font-mono text-black">SPOTIFY_CLIENT_SECRET</code> no ambiente de
+                produção e faça redeploy.
               </p>
             </div>
           )}

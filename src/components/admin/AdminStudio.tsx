@@ -557,7 +557,7 @@ export function AdminStudio({ initialSection = 'photos' }: AdminStudioProps) {
                 <PinterestManager items={items} profile={profile} onChanged={refreshAll} />
               )}
               {activeTab === 'spotify' && (
-                <SpotifyManager onStatusChanged={(next) => setSpotifySummary(next)} />
+                <SpotifyManager onStatusChanged={setSpotifySummary} />
               )}
               {activeTab === 'profile' && (
                 <ProfileSettings profile={profile} onChanged={refreshAll} />

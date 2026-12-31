@@ -3,12 +3,18 @@ import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { normalizeStorageBucketName } from './storageDiagnostics';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-export const storage = getStorage(app);
-export const FIREBASE_STORAGE_BUCKET = firebaseConfig.storageBucket || '';
+export const FIREBASE_STORAGE_BUCKET = normalizeStorageBucketName(
+  (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined) ||
+    firebaseConfig.storageBucket
+);
+export const storage = FIREBASE_STORAGE_BUCKET
+  ? getStorage(app, `gs://${FIREBASE_STORAGE_BUCKET}`)
+  : getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 

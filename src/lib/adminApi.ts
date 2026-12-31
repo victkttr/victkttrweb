@@ -1,5 +1,6 @@
 import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { auth, FIREBASE_STORAGE_BUCKET, storage } from './firebase';
+import { classifyFirebaseStorageError } from './storageDiagnostics';
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const ALLOWED_MIME_TO_EXT: Record<string, string> = {
@@ -100,8 +101,8 @@ export async function adminFetchJson<T>(
 /**
  * Uploads an image directly to Firebase Storage (`uploads/<uuid>.<ext>`) for durable
  * serverless hosting on Vercel (supports up to 15 MB). Automatically falls back to
- * `/api/admin/upload` only in local development if Firebase Storage has not been
- * activated in the Firebase Console yet.
+ * `/api/admin/upload` only in non-Vercel environments (local dev / Cloud Run) when
+ * Firebase Storage is not yet provisioned.
  */
 export async function adminUploadImage(file: File): Promise<{
   imageUrl: string;
@@ -140,7 +141,9 @@ export async function adminUploadImage(file: File): Promise<{
         sizeBytes: file.size,
       };
     } catch (storageErr) {
-      // Fallback to local server upload in non-Vercel dev environments if Storage is not yet enabled
+      const diagnosis = classifyFirebaseStorageError(storageErr, FIREBASE_STORAGE_BUCKET);
+
+      // Fallback to local server upload in non-Vercel environments (local dev / Cloud Run)
       const headers = await getBearerHeader();
       const formData = new FormData();
       formData.append('photo', file);
@@ -169,18 +172,17 @@ export async function adminUploadImage(file: File): Promise<{
         }
       }
 
-      const rawCode =
-        typeof storageErr === 'object' && storageErr !== null && 'code' in storageErr
-          ? String((storageErr as { code?: unknown }).code || '')
-          : '';
-      if (rawCode === 'storage/unauthorized') {
-        throw new Error(
-          'Permissão negada no Firebase Storage. Publique o arquivo storage.rules no Firebase Console.'
-        );
-      }
-      throw new Error(
-        'Não foi possível enviar a imagem para o Firebase Storage. Verifique se o Firebase Storage está ativado e com as regras publicadas no Firebase Console.'
-      );
+      // Safe structured diagnostic log (no tokens, credentials, or user PII)
+      console.error('[upload] Firebase Storage upload failed', {
+        bucket: FIREBASE_STORAGE_BUCKET,
+        code: diagnosis.code,
+        httpStatus: diagnosis.httpStatus,
+        fallbackHttpStatus: res?.status ?? null,
+        mimeType,
+        sizeBytes: file.size,
+      });
+
+      throw new Error(diagnosis.userMessage);
     }
   }
 
