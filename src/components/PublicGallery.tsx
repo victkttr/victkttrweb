@@ -31,7 +31,6 @@ import { InitialLoader, type BootLoaderStage } from './InitialLoader';
 import {
   CRITICAL_INITIAL_IMAGE_COUNT,
   MASTER_BOOT_TIMEOUT_MS,
-  computeBootProgress,
   preloadCriticalImages,
   selectCriticalImageUrls,
   waitForDocumentFonts,
@@ -58,7 +57,6 @@ export function PublicGallery() {
   const [selectedItem, setSelectedItem] = useState<GalleryItem | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [bootStage, setBootStage] = useState<BootLoaderStage>('loading');
-  const [bootProgress, setBootProgress] = useState(14);
 
   useEffect(() => {
     if (bootStage !== 'loading') return;
@@ -73,31 +71,13 @@ export function PublicGallery() {
     let cancelled = false;
     let revealed = false;
     const controller = new AbortController();
-    let revealDelayTimer: ReturnType<typeof setTimeout> | null = null;
+    let frameId: number | null = null;
     let doneTimer: ReturnType<typeof setTimeout> | null = null;
-
-    let dataReady = false;
-    let settledImages = 0;
-    let totalImages = 0;
-    let fontsReady = false;
-
-    const pushProgress = (ready = false) => {
-      if (cancelled) return;
-      const next = computeBootProgress({
-        dataReady,
-        settledImages,
-        totalImages,
-        fontsReady,
-        ready,
-      });
-      setBootProgress((prev) => (ready ? 100 : Math.max(prev, next)));
-    };
 
     const beginReveal = () => {
       if (cancelled || revealed) return;
       revealed = true;
       clearTimeout(masterTimer);
-      pushProgress(true);
 
       const prefersReducedMotion =
         typeof window !== 'undefined' &&
@@ -109,14 +89,20 @@ export function PublicGallery() {
         return;
       }
 
-      revealDelayTimer = setTimeout(() => {
+      const startExit = () => {
         if (cancelled) return;
         setBootStage('exiting');
         doneTimer = setTimeout(() => {
           if (cancelled) return;
           setBootStage('done');
-        }, 520);
-      }, 150);
+        }, 320);
+      };
+
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        frameId = window.requestAnimationFrame(startExit);
+      } else {
+        startExit();
+      }
     };
 
     const masterTimer = setTimeout(() => {
@@ -124,10 +110,7 @@ export function PublicGallery() {
       beginReveal();
     }, MASTER_BOOT_TIMEOUT_MS);
 
-    const fontsPromise = waitForDocumentFonts().then(() => {
-      fontsReady = true;
-      pushProgress();
-    });
+    const fontsPromise = waitForDocumentFonts();
 
     async function loadGallery() {
       setIsLoading(true);
@@ -153,19 +136,8 @@ export function PublicGallery() {
           CRITICAL_INITIAL_IMAGE_COUNT
         );
 
-        dataReady = true;
-        totalImages = criticalUrls.length;
-        pushProgress();
-
         await Promise.all([
-          preloadCriticalImages(criticalUrls, {
-            signal: controller.signal,
-            onProgress: (settled, total) => {
-              settledImages = settled;
-              totalImages = total;
-              pushProgress();
-            },
-          }),
+          preloadCriticalImages(criticalUrls, { signal: controller.signal }),
           fontsPromise,
         ]);
       } catch (err) {
@@ -173,8 +145,6 @@ export function PublicGallery() {
           console.error('Public gallery load error:', err);
           setLoadError('Não foi possível carregar o acervo neste momento.');
           setIsLoading(false);
-          dataReady = true;
-          pushProgress();
           await fontsPromise;
         }
       } finally {
@@ -187,7 +157,9 @@ export function PublicGallery() {
       cancelled = true;
       controller.abort();
       clearTimeout(masterTimer);
-      if (revealDelayTimer) clearTimeout(revealDelayTimer);
+      if (frameId !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(frameId);
+      }
       if (doneTimer) clearTimeout(doneTimer);
     };
   }, []);
@@ -235,7 +207,7 @@ export function PublicGallery() {
 
   return (
     <div className="min-h-screen bg-white text-black">
-      <InitialLoader stage={bootStage} progress={bootProgress} />
+      <InitialLoader stage={bootStage} />
 
       {/* Desktop Left Pure Black VSCO-faithful Sidebar */}
       <aside
@@ -525,18 +497,7 @@ export function PublicGallery() {
               spotifyProfileUrl={primarySocialLinks.find((l) => l.id === 'spotify')?.url}
             />
           ) : isLoading ? (
-            <div
-              aria-label="Carregando galeria"
-              className="columns-2 md:columns-3 xl:columns-4 gap-3 md:gap-5"
-            >
-              {[0.75, 0.62, 0.85, 0.72, 0.58, 0.8, 0.75, 0.66].map((ratio, idx) => (
-                <div
-                  key={idx}
-                  style={{ aspectRatio: String(ratio) }}
-                  className="w-full mb-3 md:mb-5 break-inside-avoid bg-neutral-100 animate-pulse"
-                />
-              ))}
-            </div>
+            <div aria-hidden="true" className="min-h-[60vh] bg-white" />
           ) : loadError ? (
             <div className="py-24 text-center space-y-4">
               <p className="text-sm text-neutral-600">{loadError}</p>

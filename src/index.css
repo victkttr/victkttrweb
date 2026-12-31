@@ -15,13 +15,10 @@
 
   body {
     font-family: var(--font-sans);
+    background-color: #ffffff;
+    color: #000000;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-  }
-
-  #root:empty {
-    min-height: 100vh;
-    background-color: #060606;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -37,19 +34,15 @@
   }
 }
 
-@keyframes victkttrEmblemBreath {
-  0%,
-  100% {
-    opacity: 0.86;
-    transform: scale(1);
+@keyframes victkttrSpin {
+  from {
+    transform: rotate(0deg);
   }
-  50% {
-    opacity: 1;
-    transform: scale(1.022);
+  to {
+    transform: rotate(360deg);
   }
 }
 
-.victkttr-boot-emblem {
-  animation: victkttrEmblemBreath 2.6s ease-in-out infinite;
+.victkttr-spinner {
+  animation: victkttrSpin 0.8s linear infinite;
 }
-
