@@ -1,0 +1,29 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAdmin() {
+      return request.auth != null &&
+        request.auth.token.email == 'victorhugo.jesusbraga01@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    // Gallery photography and profile avatar uploads:
+    // Public read for visitors; strictly owner-authenticated writes with MIME & size enforcement
+    match /uploads/{fileName} {
+      allow read: if true;
+      allow create, update: if isAdmin()
+        && fileName.matches('^[a-f0-9-]{36}\\.(jpg|png|webp|avif)$')
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 15 * 1024 * 1024
+        && request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp', 'image/avif'];
+      allow delete: if isAdmin();
+    }
+
+    // Default deny everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

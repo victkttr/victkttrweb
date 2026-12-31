@@ -253,6 +253,25 @@
         }
       },
       "required": ["role"]
+    },
+    "SiteListening": {
+      "title": "SiteListening",
+      "description": "Public sanitized Spotify Listening snapshot (Your Music Taste and approved public playlists).",
+      "type": "object",
+      "properties": {
+        "payloadJson": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 250000,
+          "description": "Serialized public-safe SpotifyPublicPayload JSON."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp of last Spotify sync."
+        }
+      },
+      "required": ["payloadJson", "updatedAt"]
     }
   },
   "firestore": {
@@ -267,6 +286,10 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Server-provisioned admin UID allowlist."
+    },
+    "/site_listening/{docId}": {
+      "schema": { "$ref": "#/entities/SiteListening" },
+      "description": "Singleton public Spotify Listening snapshot (/site_listening/main)."
     }
   }
 }

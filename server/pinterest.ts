@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   MAX_PINTEREST_PINS,
   dedupeAndSortPins,
@@ -16,9 +14,9 @@ import type {
   PinterestImportedPin,
   PinterestImportResult,
 } from '../src/types/gallery';
+import { deleteStoreText, readStoreText, writeStoreText } from './serverStore';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const CONNECTION_FILE = path.join(DATA_DIR, 'pinterest-connection.enc');
+const CONNECTION_STORE_KEY = 'pinterest-connection.enc';
 
 const PINTEREST_AUTHORIZE_URL = 'https://www.pinterest.com/oauth/';
 const PINTEREST_ALLOWED_API_BASES = new Set([
@@ -29,17 +27,21 @@ const PINTEREST_ALLOWED_API_BASES = new Set([
 export const PINTEREST_READ_ONLY_SCOPES = ['boards:read', 'pins:read'];
 
 export const STATE_COOKIE_NAME = 'oauth_state_nonce';
+export const PINTEREST_CONN_COOKIE_NAME = 'victkttr_pt_conn';
+
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const MAX_PENDING_STATES = 200;
+const MAX_USED_STATES = 500;
 const REFRESH_BUFFER_MS = 5 * 60 * 1000; // Refresh 5 minutes prior to expiry
 
-interface PendingStateEntry {
-  nonceHash: string;
-  adminUid: string;
-  expiresAt: number;
+interface SignedOAuthStatePayload {
+  v: 1;
+  uid: string;
+  nh: string;
+  exp: number;
+  jti: string;
 }
 
-interface StoredPinterestConnection {
+export interface StoredPinterestConnection {
   accessToken: string;
   refreshToken: string;
   tokenType: string;
@@ -55,15 +57,37 @@ interface StoredPinterestConnection {
 }
 
 const globalStore = globalThis as typeof globalThis & {
-  __pinterestPendingStates?: Map<string, PendingStateEntry>;
+  __pinterestUsedStateJtis?: Map<string, number>;
   __pinterestEphemeralKey?: Buffer;
 };
 
-const pendingStates = (globalStore.__pinterestPendingStates ??= new Map());
+const usedStateJtis = (globalStore.__pinterestUsedStateJtis ??= new Map());
 
+function normalizeOriginUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+/**
+ * Resolves the canonical public application URL:
+ * 1. Explicit `APP_URL` (e.g. `https://victkttr.vercel.app` in Vercel Dashboard)
+ * 2. Vercel production domain (`VERCEL_PROJECT_PRODUCTION_URL`)
+ * 3. Vercel deployment URL (`VERCEL_URL`)
+ * 4. Local development fallback (`http://localhost:3000`)
+ */
 export function getAppUrl(): string {
-  const raw = process.env['APP_URL'] || 'http://localhost:3000';
-  return raw.replace(/\/+$/, '');
+  const explicit = normalizeOriginUrl(process.env['APP_URL'] || '');
+  if (explicit) return explicit;
+
+  const vercelProd = normalizeOriginUrl(process.env['VERCEL_PROJECT_PRODUCTION_URL'] || '');
+  if (vercelProd) return vercelProd;
+
+  const vercelUrl = normalizeOriginUrl(process.env['VERCEL_URL'] || '');
+  if (vercelUrl) return vercelUrl;
+
+  return 'http://localhost:3000';
 }
 
 export function getExpectedOrigin(): string {
@@ -166,12 +190,6 @@ export function decryptPayload(encoded: string): string | null {
   }
 }
 
-function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-}
-
 function parseScopesList(rawScope: string | undefined): string[] {
   if (!rawScope) return [];
   return Array.from(
@@ -184,11 +202,10 @@ function parseScopesList(rawScope: string | undefined): string[] {
   );
 }
 
-function loadConnection(): StoredPinterestConnection | null {
+function parseStoredConnection(rawEncrypted: string | null | undefined): StoredPinterestConnection | null {
+  if (!rawEncrypted) return null;
   try {
-    if (!fs.existsSync(CONNECTION_FILE)) return null;
-    const raw = fs.readFileSync(CONNECTION_FILE, 'utf8');
-    const decrypted = decryptPayload(raw);
+    const decrypted = decryptPayload(rawEncrypted);
     if (!decrypted) return null;
     const parsed = JSON.parse(decrypted) as Partial<StoredPinterestConnection>;
     if (!parsed.accessToken) return null;
@@ -214,20 +231,27 @@ function loadConnection(): StoredPinterestConnection | null {
   }
 }
 
-function saveConnection(conn: StoredPinterestConnection): void {
-  ensureDataDir();
+async function loadConnection(cookieBackup?: string): Promise<StoredPinterestConnection | null> {
+  const fromStore = parseStoredConnection(await readStoreText(CONNECTION_STORE_KEY));
+  if (fromStore) return fromStore;
+  return parseStoredConnection(cookieBackup);
+}
+
+async function saveConnection(conn: StoredPinterestConnection): Promise<string> {
   const encrypted = encryptPayload(JSON.stringify(conn));
-  fs.writeFileSync(CONNECTION_FILE, encrypted, { encoding: 'utf8', mode: 0o600 });
+  await writeStoreText(CONNECTION_STORE_KEY, encrypted);
+  return encrypted;
 }
 
-export function disconnectPinterestAccount(): void {
-  if (fs.existsSync(CONNECTION_FILE)) {
-    fs.unlinkSync(CONNECTION_FILE);
-  }
+export async function disconnectPinterestAccount(): Promise<void> {
+  await deleteStoreText(CONNECTION_STORE_KEY);
 }
 
-export function saveSelectedBoardIds(boardIds: string[]): string[] {
-  const conn = loadConnection();
+export async function saveSelectedBoardIds(
+  boardIds: string[],
+  cookieBackup?: string
+): Promise<{ selectedBoardIds: string[]; encryptedConnection: string }> {
+  const conn = await loadConnection(cookieBackup);
   if (!conn) {
     throw new Error('Conecte sua conta Pinterest antes de salvar os boards selecionados.');
   }
@@ -239,33 +263,54 @@ export function saveSelectedBoardIds(boardIds: string[]): string[] {
     )
   ).slice(0, 100);
   conn.selectedBoardIds = cleanIds;
-  saveConnection(conn);
-  return cleanIds;
+  const encryptedConnection = await saveConnection(conn);
+  return { selectedBoardIds: cleanIds, encryptedConnection };
 }
 
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
+function signStatePayload(encodedPayload: string): string {
+  return crypto
+    .createHmac('sha256', getEncryptionKey())
+    .update(`pt-oauth-state:${encodedPayload}`, 'utf8')
+    .digest('base64url');
+}
+
+function pruneUsedStates(now: number): void {
+  for (const [key, exp] of usedStateJtis.entries()) {
+    if (exp <= now) usedStateJtis.delete(key);
+  }
+  while (usedStateJtis.size >= MAX_USED_STATES) {
+    const oldest = usedStateJtis.keys().next().value;
+    if (!oldest) break;
+    usedStateJtis.delete(oldest);
+  }
+}
+
+/**
+ * Generates a stateless HMAC-SHA256 signed OAuth state bound to the HttpOnly cookie nonce.
+ * Works reliably across Vercel serverless cold starts and multiple function instances.
+ */
 export function createPinterestOAuthState(adminUid: string): { state: string; nonce: string } {
   const now = Date.now();
-  for (const [key, entry] of pendingStates.entries()) {
-    if (entry.expiresAt <= now) pendingStates.delete(key);
-  }
-  while (pendingStates.size >= MAX_PENDING_STATES) {
-    const oldestKey = pendingStates.keys().next().value;
-    if (!oldestKey) break;
-    pendingStates.delete(oldestKey);
-  }
+  pruneUsedStates(now);
 
-  const state = crypto.randomBytes(32).toString('hex');
   const nonce = crypto.randomBytes(32).toString('hex');
-  pendingStates.set(state, {
-    nonceHash: sha256Hex(nonce),
-    adminUid,
-    expiresAt: now + STATE_TTL_MS,
-  });
-  return { state, nonce };
+  const payload: SignedOAuthStatePayload = {
+    v: 1,
+    uid: adminUid.slice(0, 128),
+    nh: sha256Hex(nonce),
+    exp: now + STATE_TTL_MS,
+    jti: crypto.randomBytes(12).toString('hex'),
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = signStatePayload(encodedPayload);
+  return {
+    state: `v1.${encodedPayload}.${signature}`,
+    nonce,
+  };
 }
 
 export function consumePinterestOAuthState(
@@ -273,27 +318,64 @@ export function consumePinterestOAuthState(
   cookieNonce: string | undefined
 ): { valid: boolean; adminUid?: string } {
   if (!incomingState || !cookieNonce) return { valid: false };
-  const entry = pendingStates.get(incomingState);
-  if (!entry) return { valid: false };
-  pendingStates.delete(incomingState); // Single-use
-  if (entry.expiresAt <= Date.now()) return { valid: false };
+  const parts = incomingState.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') return { valid: false };
 
-  const expectedBuf = Buffer.from(entry.nonceHash, 'utf8');
+  const [, encodedPayload, incomingSig] = parts;
+  if (!encodedPayload || !incomingSig) return { valid: false };
+
+  const expectedSig = signStatePayload(encodedPayload);
+  const sigA = Buffer.from(expectedSig, 'utf8');
+  const sigB = Buffer.from(incomingSig, 'utf8');
+  if (sigA.length !== sigB.length || !crypto.timingSafeEqual(sigA, sigB)) {
+    return { valid: false };
+  }
+
+  let payload: SignedOAuthStatePayload;
+  try {
+    payload = JSON.parse(
+      Buffer.from(encodedPayload, 'base64url').toString('utf8')
+    ) as SignedOAuthStatePayload;
+  } catch {
+    return { valid: false };
+  }
+
+  const now = Date.now();
+  pruneUsedStates(now);
+
+  if (
+    payload.v !== 1 ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= now ||
+    typeof payload.nh !== 'string' ||
+    typeof payload.jti !== 'string' ||
+    typeof payload.uid !== 'string'
+  ) {
+    return { valid: false };
+  }
+
+  if (usedStateJtis.has(payload.jti)) {
+    return { valid: false };
+  }
+  // Single-use anti-replay: mark consumed before nonce check
+  usedStateJtis.set(payload.jti, payload.exp);
+
+  const expectedBuf = Buffer.from(payload.nh, 'utf8');
   const actualBuf = Buffer.from(sha256Hex(cookieNonce), 'utf8');
   const matched =
     expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
   if (!matched) return { valid: false };
-  return { valid: true, adminUid: entry.adminUid };
+  return { valid: true, adminUid: payload.uid };
 }
 
 export function buildPinterestAuthorizeUrl(adminUid: string): { url: string; nonce: string } {
   const clientId = process.env['PINTEREST_CLIENT_ID']?.trim();
   if (!clientId) {
-    throw new Error('PINTEREST_CLIENT_ID não configurado no servidor (Settings > Secrets).');
+    throw new Error('PINTEREST_CLIENT_ID não configurado no servidor.');
   }
   const clientSecret = process.env['PINTEREST_CLIENT_SECRET']?.trim();
   if (!clientSecret) {
-    throw new Error('PINTEREST_CLIENT_SECRET não configurado no servidor (Settings > Secrets).');
+    throw new Error('PINTEREST_CLIENT_SECRET não configurado no servidor.');
   }
 
   const { state, nonce } = createPinterestOAuthState(adminUid);
@@ -316,7 +398,7 @@ function getBasicAuthHeader(): string {
   const clientSecret = process.env['PINTEREST_CLIENT_SECRET']?.trim() || '';
   if (!clientId || !clientSecret) {
     throw new Error(
-      'Credenciais PINTEREST_CLIENT_ID e PINTEREST_CLIENT_SECRET não configuradas em Settings > Secrets.'
+      'Credenciais PINTEREST_CLIENT_ID e PINTEREST_CLIENT_SECRET não configuradas no servidor.'
     );
   }
   const encoded = Buffer.from(`${clientId}:${clientSecret}`, 'utf8').toString('base64');
@@ -336,8 +418,9 @@ interface PinterestTokenResponse {
 }
 
 export async function exchangePinterestCodeForTokens(
-  code: string
-): Promise<StoredPinterestConnection> {
+  code: string,
+  cookieBackup?: string
+): Promise<{ connection: StoredPinterestConnection; encryptedConnection: string }> {
   const apiBase = getPinterestApiBase();
   const tokenResp = await fetch(`${apiBase}/oauth/token`, {
     method: 'POST',
@@ -372,7 +455,7 @@ export async function exchangePinterestCodeForTokens(
       ? tokenData.refresh_token_expires_in
       : 5184000;
 
-  const existing = loadConnection();
+  const existing = await loadConnection(cookieBackup);
 
   const connection: StoredPinterestConnection = {
     accessToken: tokenData.access_token,
@@ -391,13 +474,13 @@ export async function exchangePinterestCodeForTokens(
     lastSyncAt: existing?.lastSyncAt || '',
   };
 
-  saveConnection(connection);
-  return connection;
+  const encryptedConnection = await saveConnection(connection);
+  return { connection, encryptedConnection };
 }
 
 async function refreshPinterestAccessToken(
   conn: StoredPinterestConnection
-): Promise<StoredPinterestConnection> {
+): Promise<{ connection: StoredPinterestConnection; encryptedConnection: string }> {
   if (!conn.refreshToken) {
     throw new Error(
       'O token de acesso do Pinterest expirou e não há refresh token salvo. Reconecte sua conta Pinterest.'
@@ -449,22 +532,27 @@ async function refreshPinterestAccessToken(
       : conn.refreshTokenExpiresAt,
   };
 
-  saveConnection(updated);
-  return updated;
+  const encryptedConnection = await saveConnection(updated);
+  return { connection: updated, encryptedConnection };
 }
 
-async function getValidAccessToken(): Promise<{
+async function getValidAccessToken(cookieBackup?: string): Promise<{
   token: string;
   connection: StoredPinterestConnection;
+  encryptedConnection?: string;
 }> {
-  const conn = loadConnection();
+  const conn = await loadConnection(cookieBackup);
   if (!conn) {
     throw new Error('Conta Pinterest não conectada. Clique em Conectar Pinterest primeiro.');
   }
 
   if (conn.expiresAt > 0 && conn.expiresAt - Date.now() <= REFRESH_BUFFER_MS) {
     const refreshed = await refreshPinterestAccessToken(conn);
-    return { token: refreshed.accessToken, connection: refreshed };
+    return {
+      token: refreshed.connection.accessToken,
+      connection: refreshed.connection,
+      encryptedConnection: refreshed.encryptedConnection,
+    };
   }
 
   return { token: conn.accessToken, connection: conn };
@@ -493,8 +581,9 @@ export function formatPinterestApiError(
 async function pinterestApiGet<T>(
   endpointPath: string,
   accessToken: string,
-  retried: boolean = false
-): Promise<T> {
+  retried: boolean = false,
+  cookieBackup?: string
+): Promise<{ data: T; refreshedEncrypted?: string }> {
   const apiBase = getPinterestApiBase();
   const res = await fetch(`${apiBase}${endpointPath}`, {
     headers: {
@@ -505,10 +594,19 @@ async function pinterestApiGet<T>(
   });
 
   if (res.status === 401 && !retried) {
-    const conn = loadConnection();
+    const conn = await loadConnection(cookieBackup);
     if (conn?.refreshToken) {
       const refreshed = await refreshPinterestAccessToken(conn);
-      return pinterestApiGet<T>(endpointPath, refreshed.accessToken, true);
+      const retry = await pinterestApiGet<T>(
+        endpointPath,
+        refreshed.connection.accessToken,
+        true,
+        refreshed.encryptedConnection
+      );
+      return {
+        data: retry.data,
+        refreshedEncrypted: retry.refreshedEncrypted || refreshed.encryptedConnection,
+      };
     }
   }
 
@@ -516,13 +614,15 @@ async function pinterestApiGet<T>(
   if (!res.ok) {
     throw new Error(formatPinterestApiError(res.status, data));
   }
-  return data;
+  return { data };
 }
 
-export function getPinterestConnectionStatus(): PinterestConnectionStatus {
+export async function getPinterestConnectionStatus(
+  cookieBackup?: string
+): Promise<PinterestConnectionStatus> {
   const apiBase = getPinterestApiBase();
   const envStatus = getPinterestEnvStatus();
-  const conn = loadConnection();
+  const conn = await loadConnection(cookieBackup);
   return {
     configured: envStatus.configured,
     hasClientId: envStatus.hasClientId,
@@ -545,8 +645,12 @@ export function getPinterestConnectionStatus(): PinterestConnectionStatus {
   };
 }
 
-export async function fetchPinterestBoards(): Promise<PinterestBoardSummary[]> {
-  const { token, connection } = await getValidAccessToken();
+export async function fetchPinterestBoards(
+  cookieBackup?: string
+): Promise<{ boards: PinterestBoardSummary[]; encryptedConnection?: string }> {
+  const { token, connection, encryptedConnection: initialEncrypted } =
+    await getValidAccessToken(cookieBackup);
+  let latestEncrypted = initialEncrypted;
   const boards: PinterestBoardSummary[] = [];
   let bookmark: string | undefined;
 
@@ -554,10 +658,11 @@ export async function fetchPinterestBoards(): Promise<PinterestBoardSummary[]> {
     const params = new URLSearchParams({ page_size: '100' });
     if (bookmark) params.set('bookmark', bookmark);
 
-    const payload = await pinterestApiGet<{
+    const { data: payload, refreshedEncrypted } = await pinterestApiGet<{
       items?: PinterestApiBoard[];
       bookmark?: string | null;
-    }>(`/boards?${params.toString()}`, token);
+    }>(`/boards?${params.toString()}`, token, false, latestEncrypted || cookieBackup);
+    if (refreshedEncrypted) latestEncrypted = refreshedEncrypted;
 
     for (const rawBoard of payload.items ?? []) {
       const mapped = mapPinterestApiBoard(rawBoard);
@@ -571,13 +676,13 @@ export async function fetchPinterestBoards(): Promise<PinterestBoardSummary[]> {
   // Opportunistically learn username from returned board owner metadata (requires only boards:read)
   const detectedUsername = boards.find((b) => b.ownerUsername)?.ownerUsername || '';
   if (detectedUsername && detectedUsername !== connection.username) {
-    saveConnection({
+    latestEncrypted = await saveConnection({
       ...connection,
       username: detectedUsername,
     });
   }
 
-  return boards;
+  return { boards, encryptedConnection: latestEncrypted };
 }
 
 export async function fetchPinterestPinsForBoards(params: {
@@ -585,8 +690,11 @@ export async function fetchPinterestPinsForBoards(params: {
   maxPins?: number;
   mode?: 'initial' | 'sync';
   existingPinIds?: string[];
-}): Promise<PinterestImportResult> {
-  const { token, connection } = await getValidAccessToken();
+  cookieBackup?: string;
+}): Promise<{ result: PinterestImportResult; encryptedConnection?: string }> {
+  const { token, connection, encryptedConnection: initialEncrypted } =
+    await getValidAccessToken(params.cookieBackup);
+  let latestEncrypted = initialEncrypted;
 
   const validBoardIds = Array.from(
     new Set(
@@ -612,7 +720,9 @@ export async function fetchPinterestPinsForBoards(params: {
   );
 
   // Resolve board names for attribution
-  const allBoards = await fetchPinterestBoards();
+  const { boards: allBoards, encryptedConnection: boardsEncrypted } =
+    await fetchPinterestBoards(latestEncrypted || params.cookieBackup);
+  if (boardsEncrypted) latestEncrypted = boardsEncrypted;
   const boardNameMap = new Map(allBoards.map((b) => [b.id, b.name]));
 
   const collected: PinterestImportedPin[] = [];
@@ -638,10 +748,16 @@ export async function fetchPinterestPinsForBoards(params: {
         const query = new URLSearchParams({ page_size: String(pageSize) });
         if (bookmark) query.set('bookmark', bookmark);
 
-        const payload = await pinterestApiGet<{
+        const { data: payload, refreshedEncrypted } = await pinterestApiGet<{
           items?: PinterestApiPin[];
           bookmark?: string | null;
-        }>(`/boards/${encodeURIComponent(boardId)}/pins?${query.toString()}`, token);
+        }>(
+          `/boards/${encodeURIComponent(boardId)}/pins?${query.toString()}`,
+          token,
+          false,
+          latestEncrypted || params.cookieBackup
+        );
+        if (refreshedEncrypted) latestEncrypted = refreshedEncrypted;
 
         pagesFetched += 1;
         const pageItems = payload.items ?? [];
@@ -684,19 +800,22 @@ export async function fetchPinterestPinsForBoards(params: {
   }
 
   const syncedAt = new Date().toISOString();
-  const latestConn = loadConnection() ?? connection;
-  saveConnection({
+  const latestConn = (await loadConnection(latestEncrypted || params.cookieBackup)) ?? connection;
+  latestEncrypted = await saveConnection({
     ...latestConn,
     selectedBoardIds: validBoardIds,
     lastSyncAt: syncedAt,
   });
 
   return {
-    pins: dedupeAndSortPins(collected, targetCap),
-    boardsScanned,
-    pagesFetched,
-    syncedAt,
-    boardErrors,
+    result: {
+      pins: dedupeAndSortPins(collected, targetCap),
+      boardsScanned,
+      pagesFetched,
+      syncedAt,
+      boardErrors,
+    },
+    encryptedConnection: latestEncrypted,
   };
 }
 

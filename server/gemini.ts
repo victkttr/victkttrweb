@@ -1,11 +1,10 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { GoogleGenAI } from '@google/genai';
 import { rankBySimilarity } from '../src/lib/feedOrder';
 import type { GroundedSource } from '../src/types/gallery';
+import { readStoreText, writeStoreText } from './serverStore';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const EMBEDDINGS_FILE = path.join(DATA_DIR, 'embeddings.json');
+const EMBEDDINGS_STORE_KEY = 'embeddings.json';
 
 export interface StoredEmbeddingRecord {
   id: string;
@@ -25,37 +24,30 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
-function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-}
-
-export function loadEmbeddingsIndex(): Record<string, StoredEmbeddingRecord> {
+export async function loadEmbeddingsIndex(): Promise<Record<string, StoredEmbeddingRecord>> {
   try {
-    if (!fs.existsSync(EMBEDDINGS_FILE)) return {};
-    const raw = fs.readFileSync(EMBEDDINGS_FILE, 'utf8');
+    const raw = await readStoreText(EMBEDDINGS_STORE_KEY);
+    if (!raw) return {};
     return JSON.parse(raw) as Record<string, StoredEmbeddingRecord>;
   } catch {
     return {};
   }
 }
 
-function saveEmbeddingsIndex(index: Record<string, StoredEmbeddingRecord>): void {
-  ensureDataDir();
-  fs.writeFileSync(EMBEDDINGS_FILE, JSON.stringify(index), 'utf8');
+async function saveEmbeddingsIndex(index: Record<string, StoredEmbeddingRecord>): Promise<void> {
+  await writeStoreText(EMBEDDINGS_STORE_KEY, JSON.stringify(index));
 }
 
-export function removeEmbeddingRecord(itemId: string): void {
-  const index = loadEmbeddingsIndex();
+export async function removeEmbeddingRecord(itemId: string): Promise<void> {
+  const index = await loadEmbeddingsIndex();
   if (index[itemId]) {
     delete index[itemId];
-    saveEmbeddingsIndex(index);
+    await saveEmbeddingsIndex(index);
   }
 }
 
-export function removeEmbeddingRecords(itemIds: string[]): number {
-  const index = loadEmbeddingsIndex();
+export async function removeEmbeddingRecords(itemIds: string[]): Promise<number> {
+  const index = await loadEmbeddingsIndex();
   let removed = 0;
   for (const id of itemIds) {
     if (index[id]) {
@@ -64,7 +56,7 @@ export function removeEmbeddingRecords(itemIds: string[]): number {
     }
   }
   if (removed > 0) {
-    saveEmbeddingsIndex(index);
+    await saveEmbeddingsIndex(index);
   }
   return removed;
 }
@@ -78,6 +70,7 @@ export async function indexGalleryItemEmbedding(params: {
   visibility: 'published' | 'draft';
   textSummary: string;
   localImagePath?: string;
+  imageBuffer?: Buffer;
   imageMimeType?: string;
 }): Promise<{ indexed: boolean; dimensions: number }> {
   const ai = getAiClient();
@@ -85,16 +78,18 @@ export async function indexGalleryItemEmbedding(params: {
     params.textSummary.slice(0, 2000),
   ];
 
-  if (params.localImagePath && params.imageMimeType && fs.existsSync(params.localImagePath)) {
-    const bytes = fs.readFileSync(params.localImagePath);
-    if (bytes.byteLength <= 4 * 1024 * 1024) {
-      contents.push({
-        inlineData: {
-          data: bytes.toString('base64'),
-          mimeType: params.imageMimeType,
-        },
-      });
-    }
+  let imageBytes = params.imageBuffer;
+  if (!imageBytes && params.localImagePath && fs.existsSync(params.localImagePath)) {
+    imageBytes = fs.readFileSync(params.localImagePath);
+  }
+
+  if (imageBytes && params.imageMimeType && imageBytes.byteLength <= 4 * 1024 * 1024) {
+    contents.push({
+      inlineData: {
+        data: imageBytes.toString('base64'),
+        mimeType: params.imageMimeType,
+      },
+    });
   }
 
   const result = await ai.models.embedContent({
@@ -107,14 +102,14 @@ export async function indexGalleryItemEmbedding(params: {
     throw new Error('Não foi possível gerar o vetor semântico para este item.');
   }
 
-  const index = loadEmbeddingsIndex();
+  const index = await loadEmbeddingsIndex();
   index[params.id] = {
     id: params.id,
     visibility: params.visibility,
     vector,
     updatedAt: new Date().toISOString(),
   };
-  saveEmbeddingsIndex(index);
+  await saveEmbeddingsIndex(index);
 
   return { indexed: true, dimensions: vector.length };
 }
@@ -134,7 +129,7 @@ export async function semanticSearchPublishedItems(queryText: string, limit: num
     return [];
   }
 
-  const index = loadEmbeddingsIndex();
+  const index = await loadEmbeddingsIndex();
   const publishedCandidates = Object.values(index)
     .filter((entry) => entry.visibility === 'published')
     .map((entry) => ({ id: entry.id, vector: entry.vector }));
@@ -145,8 +140,8 @@ export async function semanticSearchPublishedItems(queryText: string, limit: num
 /**
  * Finds visually and thematically similar published items using stored cosine vectors.
  */
-export function findSimilarPublishedItems(itemId: string, limit: number = 6) {
-  const index = loadEmbeddingsIndex();
+export async function findSimilarPublishedItems(itemId: string, limit: number = 6) {
+  const index = await loadEmbeddingsIndex();
   const target = index[itemId];
   if (!target || target.visibility !== 'published') return [];
 

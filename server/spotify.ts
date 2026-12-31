@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { getAppUrl, getRedirectUri } from './pinterest';
 import {
   buildPublicSpotifyPayload,
@@ -22,10 +20,15 @@ import {
   type SpotifyPublicPayload,
   type SpotifyTimeRange,
 } from '../src/types/spotify';
+import {
+  deleteStoreText,
+  readPublicFirestoreJsonField,
+  readStoreText,
+  writeStoreText,
+} from './serverStore';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const CONNECTION_FILE = path.join(DATA_DIR, 'spotify-connection.enc');
-const SNAPSHOT_FILE = path.join(DATA_DIR, 'spotify-snapshot.json');
+const CONNECTION_STORE_KEY = 'spotify-connection.enc';
+const SNAPSHOT_STORE_KEY = 'spotify-snapshot.json';
 
 const SPOTIFY_AUTHORIZE_URL = 'https://accounts.spotify.com/authorize';
 const SPOTIFY_TOKEN_URL = 'https://accounts.spotify.com/api/token';
@@ -33,6 +36,7 @@ const SPOTIFY_API_BASE = 'https://api.spotify.com/v1';
 
 export const SPOTIFY_CALLBACK_PATH = '/auth/spotify/callback';
 export const SPOTIFY_STATE_COOKIE_NAME = 'spotify_oauth_state_nonce';
+export const SPOTIFY_CONN_COOKIE_NAME = 'victkttr_sp_conn';
 
 // Minimal scopes strictly required for Your Music Taste (top artists/tracks) and My Playlists
 export const SPOTIFY_MINIMAL_SCOPES = [
@@ -42,18 +46,20 @@ export const SPOTIFY_MINIMAL_SCOPES = [
 ];
 
 const STATE_TTL_MS = 10 * 60 * 1000;
-const MAX_PENDING_STATES = 200;
+const MAX_USED_STATES = 500;
 const REFRESH_BUFFER_MS = 5 * 60 * 1000;
 const TOP_ITEMS_LIMIT = 10;
 const MAX_PLAYLISTS_FETCH = 100;
 
-interface PendingSpotifyStateEntry {
-  nonceHash: string;
-  adminUid: string;
-  expiresAt: number;
+interface SignedSpotifyStatePayload {
+  v: 1;
+  uid: string;
+  nh: string;
+  exp: number;
+  jti: string;
 }
 
-interface StoredSpotifyConnection {
+export interface StoredSpotifyConnection {
   accessToken: string;
   refreshToken: string;
   tokenType: string;
@@ -65,11 +71,11 @@ interface StoredSpotifyConnection {
 }
 
 const globalStore = globalThis as typeof globalThis & {
-  __spotifyPendingStates?: Map<string, PendingSpotifyStateEntry>;
+  __spotifyUsedStateJtis?: Map<string, number>;
   __spotifyEphemeralKey?: Buffer;
 };
 
-const pendingStates = (globalStore.__spotifyPendingStates ??= new Map());
+const usedStateJtis = (globalStore.__spotifyUsedStateJtis ??= new Map());
 
 export function getSpotifyRedirectUri(): string {
   return getRedirectUri(SPOTIFY_CALLBACK_PATH);
@@ -140,12 +146,6 @@ export function decryptSpotifyPayload(encoded: string): string | null {
   }
 }
 
-function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-}
-
 function parseScopes(rawScope: string | undefined): string[] {
   if (!rawScope) return [];
   return Array.from(
@@ -158,11 +158,10 @@ function parseScopes(rawScope: string | undefined): string[] {
   );
 }
 
-function loadConnection(): StoredSpotifyConnection | null {
+function parseStoredConnection(rawEncrypted: string | null | undefined): StoredSpotifyConnection | null {
+  if (!rawEncrypted) return null;
   try {
-    if (!fs.existsSync(CONNECTION_FILE)) return null;
-    const raw = fs.readFileSync(CONNECTION_FILE, 'utf8');
-    const decrypted = decryptSpotifyPayload(raw);
+    const decrypted = decryptSpotifyPayload(rawEncrypted);
     if (!decrypted) return null;
     const parsed = JSON.parse(decrypted) as Partial<StoredSpotifyConnection>;
     if (!parsed.accessToken) return null;
@@ -181,22 +180,26 @@ function loadConnection(): StoredSpotifyConnection | null {
   }
 }
 
-function saveConnection(conn: StoredSpotifyConnection): void {
-  ensureDataDir();
+async function loadConnection(cookieBackup?: string): Promise<StoredSpotifyConnection | null> {
+  const fromStore = parseStoredConnection(await readStoreText(CONNECTION_STORE_KEY));
+  if (fromStore) return fromStore;
+  return parseStoredConnection(cookieBackup);
+}
+
+async function saveConnection(conn: StoredSpotifyConnection): Promise<string> {
   const encrypted = encryptSpotifyPayload(JSON.stringify(conn));
-  fs.writeFileSync(CONNECTION_FILE, encrypted, { encoding: 'utf8', mode: 0o600 });
+  await writeStoreText(CONNECTION_STORE_KEY, encrypted);
+  return encrypted;
 }
 
-export function disconnectSpotifyAccount(): void {
-  if (fs.existsSync(CONNECTION_FILE)) {
-    fs.unlinkSync(CONNECTION_FILE);
-  }
+export async function disconnectSpotifyAccount(): Promise<void> {
+  await deleteStoreText(CONNECTION_STORE_KEY);
 }
 
-export function loadSpotifySnapshot(): SpotifyAdminSnapshot {
+export async function loadSpotifySnapshot(): Promise<SpotifyAdminSnapshot> {
   try {
-    if (!fs.existsSync(SNAPSHOT_FILE)) return createEmptySpotifySnapshot();
-    const raw = fs.readFileSync(SNAPSHOT_FILE, 'utf8');
+    const raw = await readStoreText(SNAPSHOT_STORE_KEY);
+    if (!raw) return createEmptySpotifySnapshot();
     const parsed = JSON.parse(raw) as Partial<SpotifyAdminSnapshot>;
     const emptyTaste = createEmptySpotifyTaste();
     return {
@@ -239,24 +242,20 @@ export function loadSpotifySnapshot(): SpotifyAdminSnapshot {
   }
 }
 
-function saveSpotifySnapshot(snapshot: SpotifyAdminSnapshot): void {
-  ensureDataDir();
-  fs.writeFileSync(SNAPSHOT_FILE, JSON.stringify(snapshot, null, 2), {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
+async function saveSpotifySnapshot(snapshot: SpotifyAdminSnapshot): Promise<void> {
+  await writeStoreText(SNAPSHOT_STORE_KEY, JSON.stringify(snapshot, null, 2));
 }
 
-export function clearSpotifySnapshot(): SpotifyAdminSnapshot {
+export async function clearSpotifySnapshot(): Promise<SpotifyAdminSnapshot> {
   const empty = createEmptySpotifySnapshot();
-  if (fs.existsSync(SNAPSHOT_FILE)) {
-    fs.unlinkSync(SNAPSHOT_FILE);
-  }
+  await deleteStoreText(SNAPSHOT_STORE_KEY);
   return empty;
 }
 
-export function saveSpotifyVisiblePlaylistIds(playlistIds: string[]): SpotifyAdminSnapshot {
-  const snapshot = loadSpotifySnapshot();
+export async function saveSpotifyVisiblePlaylistIds(
+  playlistIds: string[]
+): Promise<SpotifyAdminSnapshot> {
+  const snapshot = await loadSpotifySnapshot();
   const existingIds = new Set(snapshot.playlists.map((p) => p.id));
   const cleanIds = Array.from(
     new Set(
@@ -270,20 +269,49 @@ export function saveSpotifyVisiblePlaylistIds(playlistIds: string[]): SpotifyAdm
     ...snapshot,
     visiblePlaylistIds: cleanIds,
   };
-  saveSpotifySnapshot(updated);
+  await saveSpotifySnapshot(updated);
   return updated;
 }
 
-export function getPublicSpotifyListeningData(): SpotifyPublicPayload {
-  const snapshot = loadSpotifySnapshot();
-  const conn = loadConnection();
-  return buildPublicSpotifyPayload(snapshot, conn?.profileUrl || '');
+export async function getPublicSpotifyListeningData(): Promise<SpotifyPublicPayload> {
+  const snapshot = await loadSpotifySnapshot();
+  const conn = await loadConnection();
+  const localPayload = buildPublicSpotifyPayload(snapshot, conn?.profileUrl || '');
+  if (localPayload.hasData) {
+    return localPayload;
+  }
+
+  // Fallback to durable public Firestore document (`site_listening/main`) on cold serverless starts
+  const firestoreJson = await readPublicFirestoreJsonField('site_listening', 'main', 'payloadJson');
+  if (firestoreJson) {
+    try {
+      const parsed = JSON.parse(firestoreJson) as Partial<SpotifyPublicPayload>;
+      if (parsed && parsed.taste && Array.isArray(parsed.playlists)) {
+        return {
+          hasData: Boolean(parsed.hasData),
+          profileUrl: typeof parsed.profileUrl === 'string' ? parsed.profileUrl : '',
+          taste: parsed.taste,
+          playlists: parsed.playlists,
+          lastTasteSyncAt:
+            typeof parsed.lastTasteSyncAt === 'string' ? parsed.lastTasteSyncAt : '',
+          lastPlaylistsSyncAt:
+            typeof parsed.lastPlaylistsSyncAt === 'string' ? parsed.lastPlaylistsSyncAt : '',
+        };
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+  }
+
+  return localPayload;
 }
 
-export function getSpotifyConnectionStatus(): SpotifyConnectionStatus {
+export async function getSpotifyConnectionStatus(
+  cookieBackup?: string
+): Promise<SpotifyConnectionStatus> {
   const envStatus = getSpotifyEnvStatus();
-  const conn = loadConnection();
-  const snapshot = loadSpotifySnapshot();
+  const conn = await loadConnection(cookieBackup);
+  const snapshot = await loadSpotifySnapshot();
 
   return {
     configured: envStatus.configured,
@@ -306,25 +334,42 @@ function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
+function signSpotifyStatePayload(encodedPayload: string): string {
+  return crypto
+    .createHmac('sha256', getEncryptionKey())
+    .update(`sp-oauth-state:${encodedPayload}`, 'utf8')
+    .digest('base64url');
+}
+
+function pruneUsedStates(now: number): void {
+  for (const [key, exp] of usedStateJtis.entries()) {
+    if (exp <= now) usedStateJtis.delete(key);
+  }
+  while (usedStateJtis.size >= MAX_USED_STATES) {
+    const oldest = usedStateJtis.keys().next().value;
+    if (!oldest) break;
+    usedStateJtis.delete(oldest);
+  }
+}
+
 export function createSpotifyOAuthState(adminUid: string): { state: string; nonce: string } {
   const now = Date.now();
-  for (const [key, entry] of pendingStates.entries()) {
-    if (entry.expiresAt <= now) pendingStates.delete(key);
-  }
-  while (pendingStates.size >= MAX_PENDING_STATES) {
-    const oldestKey = pendingStates.keys().next().value;
-    if (!oldestKey) break;
-    pendingStates.delete(oldestKey);
-  }
+  pruneUsedStates(now);
 
-  const state = crypto.randomBytes(32).toString('hex');
   const nonce = crypto.randomBytes(32).toString('hex');
-  pendingStates.set(state, {
-    nonceHash: sha256Hex(nonce),
-    adminUid,
-    expiresAt: now + STATE_TTL_MS,
-  });
-  return { state, nonce };
+  const payload: SignedSpotifyStatePayload = {
+    v: 1,
+    uid: adminUid.slice(0, 128),
+    nh: sha256Hex(nonce),
+    exp: now + STATE_TTL_MS,
+    jti: crypto.randomBytes(12).toString('hex'),
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = signSpotifyStatePayload(encodedPayload);
+  return {
+    state: `v1.${encodedPayload}.${signature}`,
+    nonce,
+  };
 }
 
 export function consumeSpotifyOAuthState(
@@ -332,27 +377,64 @@ export function consumeSpotifyOAuthState(
   cookieNonce: string | undefined
 ): { valid: boolean; adminUid?: string } {
   if (!incomingState || !cookieNonce) return { valid: false };
-  const entry = pendingStates.get(incomingState);
-  if (!entry) return { valid: false };
-  pendingStates.delete(incomingState); // Single-use
-  if (entry.expiresAt <= Date.now()) return { valid: false };
+  const parts = incomingState.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') return { valid: false };
 
-  const expectedBuf = Buffer.from(entry.nonceHash, 'utf8');
+  const [, encodedPayload, incomingSig] = parts;
+  if (!encodedPayload || !incomingSig) return { valid: false };
+
+  const expectedSig = signSpotifyStatePayload(encodedPayload);
+  const sigA = Buffer.from(expectedSig, 'utf8');
+  const sigB = Buffer.from(incomingSig, 'utf8');
+  if (sigA.length !== sigB.length || !crypto.timingSafeEqual(sigA, sigB)) {
+    return { valid: false };
+  }
+
+  let payload: SignedSpotifyStatePayload;
+  try {
+    payload = JSON.parse(
+      Buffer.from(encodedPayload, 'base64url').toString('utf8')
+    ) as SignedSpotifyStatePayload;
+  } catch {
+    return { valid: false };
+  }
+
+  const now = Date.now();
+  pruneUsedStates(now);
+
+  if (
+    payload.v !== 1 ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= now ||
+    typeof payload.nh !== 'string' ||
+    typeof payload.jti !== 'string' ||
+    typeof payload.uid !== 'string'
+  ) {
+    return { valid: false };
+  }
+
+  if (usedStateJtis.has(payload.jti)) {
+    return { valid: false };
+  }
+  // Single-use anti-replay
+  usedStateJtis.set(payload.jti, payload.exp);
+
+  const expectedBuf = Buffer.from(payload.nh, 'utf8');
   const actualBuf = Buffer.from(sha256Hex(cookieNonce), 'utf8');
   const matched =
     expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
   if (!matched) return { valid: false };
-  return { valid: true, adminUid: entry.adminUid };
+  return { valid: true, adminUid: payload.uid };
 }
 
 export function buildSpotifyAuthorizeUrl(adminUid: string): { url: string; nonce: string } {
   const clientId = process.env['SPOTIFY_CLIENT_ID']?.trim();
   if (!clientId) {
-    throw new Error('SPOTIFY_CLIENT_ID não configurado no servidor (Settings > Secrets).');
+    throw new Error('SPOTIFY_CLIENT_ID não configurado no servidor.');
   }
   const clientSecret = process.env['SPOTIFY_CLIENT_SECRET']?.trim();
   if (!clientSecret) {
-    throw new Error('SPOTIFY_CLIENT_SECRET não configurado no servidor (Settings > Secrets).');
+    throw new Error('SPOTIFY_CLIENT_SECRET não configurado no servidor.');
   }
 
   const { state, nonce } = createSpotifyOAuthState(adminUid);
@@ -375,7 +457,7 @@ function getSpotifyBasicAuthHeader(): string {
   const clientSecret = process.env['SPOTIFY_CLIENT_SECRET']?.trim() || '';
   if (!clientId || !clientSecret) {
     throw new Error(
-      'Credenciais SPOTIFY_CLIENT_ID e SPOTIFY_CLIENT_SECRET não configuradas em Settings > Secrets.'
+      'Credenciais SPOTIFY_CLIENT_ID e SPOTIFY_CLIENT_SECRET não configuradas no servidor.'
     );
   }
   const encoded = Buffer.from(`${clientId}:${clientSecret}`, 'utf8').toString('base64');
@@ -420,8 +502,9 @@ export function formatSpotifyApiError(
 
 export async function exchangeSpotifyCodeForTokens(
   code: string,
-  fetchImpl: typeof fetch = fetch
-): Promise<StoredSpotifyConnection> {
+  fetchImpl: typeof fetch = fetch,
+  cookieBackup?: string
+): Promise<{ connection: StoredSpotifyConnection; encryptedConnection: string }> {
   const tokenResp = await fetchImpl(SPOTIFY_TOKEN_URL, {
     method: 'POST',
     headers: {
@@ -445,7 +528,7 @@ export async function exchangeSpotifyCodeForTokens(
 
   const now = Date.now();
   const expiresInSec = typeof tokenData.expires_in === 'number' ? tokenData.expires_in : 3600;
-  const existing = loadConnection();
+  const existing = await loadConnection(cookieBackup);
 
   // Best-effort minimal public display name lookup (no private account fields stored)
   let displayName = existing?.displayName || '';
@@ -485,14 +568,14 @@ export async function exchangeSpotifyCodeForTokens(
     connectedAt: new Date(now).toISOString(),
   };
 
-  saveConnection(connection);
-  return connection;
+  const encryptedConnection = await saveConnection(connection);
+  return { connection, encryptedConnection };
 }
 
 export async function refreshSpotifyAccessToken(
   conn: StoredSpotifyConnection,
   fetchImpl: typeof fetch = fetch
-): Promise<StoredSpotifyConnection> {
+): Promise<{ connection: StoredSpotifyConnection; encryptedConnection: string }> {
   if (!conn.refreshToken) {
     throw new Error(
       'O token do Spotify expirou e não há refresh token salvo. Reconecte sua conta Spotify.'
@@ -529,21 +612,29 @@ export async function refreshSpotifyAccessToken(
     expiresAt: now + expiresInSec * 1000,
   };
 
-  saveConnection(updated);
-  return updated;
+  const encryptedConnection = await saveConnection(updated);
+  return { connection: updated, encryptedConnection };
 }
 
-async function getValidSpotifyAccessToken(fetchImpl: typeof fetch = fetch): Promise<{
+async function getValidSpotifyAccessToken(
+  fetchImpl: typeof fetch = fetch,
+  cookieBackup?: string
+): Promise<{
   token: string;
   connection: StoredSpotifyConnection;
+  encryptedConnection?: string;
 }> {
-  const conn = loadConnection();
+  const conn = await loadConnection(cookieBackup);
   if (!conn) {
     throw new Error('Conta Spotify não conectada. Clique em Conectar Spotify primeiro.');
   }
   if (conn.expiresAt > 0 && conn.expiresAt - Date.now() <= REFRESH_BUFFER_MS) {
     const refreshed = await refreshSpotifyAccessToken(conn, fetchImpl);
-    return { token: refreshed.accessToken, connection: refreshed };
+    return {
+      token: refreshed.connection.accessToken,
+      connection: refreshed.connection,
+      encryptedConnection: refreshed.encryptedConnection,
+    };
   }
   return { token: conn.accessToken, connection: conn };
 }
@@ -552,8 +643,9 @@ async function spotifyApiGet<T>(
   endpointPath: string,
   accessToken: string,
   retried: boolean = false,
-  fetchImpl: typeof fetch = fetch
-): Promise<T> {
+  fetchImpl: typeof fetch = fetch,
+  cookieBackup?: string
+): Promise<{ data: T; refreshedEncrypted?: string }> {
   const res = await fetchImpl(`${SPOTIFY_API_BASE}${endpointPath}`, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -563,10 +655,20 @@ async function spotifyApiGet<T>(
   });
 
   if (res.status === 401 && !retried) {
-    const conn = loadConnection();
+    const conn = await loadConnection(cookieBackup);
     if (conn?.refreshToken) {
       const refreshed = await refreshSpotifyAccessToken(conn, fetchImpl);
-      return spotifyApiGet<T>(endpointPath, refreshed.accessToken, true, fetchImpl);
+      const retry = await spotifyApiGet<T>(
+        endpointPath,
+        refreshed.connection.accessToken,
+        true,
+        fetchImpl,
+        refreshed.encryptedConnection
+      );
+      return {
+        data: retry.data,
+        refreshedEncrypted: retry.refreshedEncrypted || refreshed.encryptedConnection,
+      };
     }
   }
 
@@ -577,64 +679,86 @@ async function spotifyApiGet<T>(
   if (!res.ok) {
     throw new Error(formatSpotifyApiError(res.status, data));
   }
-  return data;
+  return { data };
 }
 
 export async function syncSpotifyMusicTaste(
-  fetchImpl: typeof fetch = fetch
-): Promise<SpotifyAdminSnapshot> {
-  const { token } = await getValidSpotifyAccessToken(fetchImpl);
+  fetchImpl: typeof fetch = fetch,
+  cookieBackup?: string
+): Promise<{ snapshot: SpotifyAdminSnapshot; encryptedConnection?: string }> {
+  const { token, encryptedConnection: initialEncrypted } = await getValidSpotifyAccessToken(
+    fetchImpl,
+    cookieBackup
+  );
+  let latestEncrypted = initialEncrypted;
   const ranges: SpotifyTimeRange[] = ['short_term', 'medium_term', 'long_term'];
   const taste = createEmptySpotifyTaste();
 
   for (const range of ranges) {
-    const [artistsPayload, tracksPayload] = await Promise.all([
+    const [artistsRes, tracksRes] = await Promise.all([
       spotifyApiGet<{ items?: SpotifyApiArtist[] }>(
         `/me/top/artists?time_range=${range}&limit=${TOP_ITEMS_LIMIT}`,
         token,
         false,
-        fetchImpl
+        fetchImpl,
+        latestEncrypted || cookieBackup
       ),
       spotifyApiGet<{ items?: SpotifyApiTrack[] }>(
         `/me/top/tracks?time_range=${range}&limit=${TOP_ITEMS_LIMIT}`,
         token,
         false,
-        fetchImpl
+        fetchImpl,
+        latestEncrypted || cookieBackup
       ),
     ]);
 
+    if (artistsRes.refreshedEncrypted) latestEncrypted = artistsRes.refreshedEncrypted;
+    if (tracksRes.refreshedEncrypted) latestEncrypted = tracksRes.refreshedEncrypted;
+
     taste[range] = {
-      artists: (artistsPayload.items ?? [])
+      artists: (artistsRes.data.items ?? [])
         .map(mapSpotifyArtist)
         .filter((a): a is NonNullable<typeof a> => Boolean(a)),
-      tracks: (tracksPayload.items ?? [])
+      tracks: (tracksRes.data.items ?? [])
         .map(mapSpotifyTrack)
         .filter((t): t is NonNullable<typeof t> => Boolean(t)),
     };
   }
 
-  const existing = loadSpotifySnapshot();
+  const existing = await loadSpotifySnapshot();
   const updated: SpotifyAdminSnapshot = {
     ...existing,
     taste,
     lastTasteSyncAt: new Date().toISOString(),
   };
-  saveSpotifySnapshot(updated);
-  return updated;
+  await saveSpotifySnapshot(updated);
+  return { snapshot: updated, encryptedConnection: latestEncrypted };
 }
 
 export async function syncSpotifyPlaylists(
-  fetchImpl: typeof fetch = fetch
-): Promise<SpotifyAdminSnapshot> {
-  const { token } = await getValidSpotifyAccessToken(fetchImpl);
+  fetchImpl: typeof fetch = fetch,
+  cookieBackup?: string
+): Promise<{ snapshot: SpotifyAdminSnapshot; encryptedConnection?: string }> {
+  const { token, encryptedConnection: initialEncrypted } = await getValidSpotifyAccessToken(
+    fetchImpl,
+    cookieBackup
+  );
+  let latestEncrypted = initialEncrypted;
   const collected: SpotifyPlaylistItem[] = [];
   const seenIds = new Set<string>();
 
   for (let offset = 0; offset < MAX_PLAYLISTS_FETCH; offset += 50) {
-    const payload = await spotifyApiGet<{
+    const { data: payload, refreshedEncrypted } = await spotifyApiGet<{
       items?: Array<SpotifyApiPlaylist | null>;
       next?: string | null;
-    }>(`/me/playlists?limit=50&offset=${offset}`, token, false, fetchImpl);
+    }>(
+      `/me/playlists?limit=50&offset=${offset}`,
+      token,
+      false,
+      fetchImpl,
+      latestEncrypted || cookieBackup
+    );
+    if (refreshedEncrypted) latestEncrypted = refreshedEncrypted;
 
     const items = payload.items ?? [];
     for (const raw of items) {
@@ -649,7 +773,7 @@ export async function syncSpotifyPlaylists(
     if (!payload.next || items.length < 50) break;
   }
 
-  const existing = loadSpotifySnapshot();
+  const existing = await loadSpotifySnapshot();
   const hadPriorSync = Boolean(existing.lastPlaylistsSyncAt);
   const visiblePlaylistIds = reconcileVisiblePlaylistIds(
     collected,
@@ -663,8 +787,8 @@ export async function syncSpotifyPlaylists(
     visiblePlaylistIds,
     lastPlaylistsSyncAt: new Date().toISOString(),
   };
-  saveSpotifySnapshot(updated);
-  return updated;
+  await saveSpotifySnapshot(updated);
+  return { snapshot: updated, encryptedConnection: latestEncrypted };
 }
 
 export function renderSpotifyOAuthCallbackHtml(success: boolean, errorMessage?: string): string {

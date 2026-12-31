@@ -78,7 +78,8 @@ test('buildPinterestAuthorizeUrl builds official Pinterest OAuth URL with boards
     assert.equal(parsed.searchParams.get('response_type'), 'code');
     assert.equal(parsed.searchParams.get('scope'), PINTEREST_READ_ONLY_SCOPES.join(','));
     assert.equal(parsed.searchParams.get('scope'), 'boards:read,pins:read');
-    assert.ok((parsed.searchParams.get('state') || '').length === 64);
+    const stateParam = parsed.searchParams.get('state') || '';
+    assert.ok(stateParam.startsWith('v1.') && stateParam.length >= 64);
     assert.equal(getRedirectUri('/auth/callback'), 'https://example.run.app/auth/callback');
   } finally {
     if (prevId === undefined) delete process.env['PINTEREST_CLIENT_ID'];

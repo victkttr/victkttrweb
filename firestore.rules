@@ -196,6 +196,13 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidSiteListening(data) {
+      return data.keys().hasAll(['payloadJson', 'updatedAt']) &&
+        data.keys().hasOnly(['payloadJson', 'updatedAt']) &&
+        isValidString(data.payloadJson, 2, 250000) &&
+        data.updatedAt is timestamp;
+    }
+
     // Public editorial profile singleton (no PII)
     match /site_profile/{profileId} {
       allow get: if isValidId(profileId) && profileId == 'main';
@@ -282,6 +289,25 @@ service cloud.firestore {
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
       allow list, write: if false;
+    }
+
+    // Public curated Spotify Listening snapshot singleton (no secrets/PII)
+    match /site_listening/{docId} {
+      allow get: if isValidId(docId) && docId == 'main';
+      allow list, delete: if false;
+      allow create: if isSignedIn() &&
+        isValidId(docId) &&
+        docId == 'main' &&
+        isValidSiteListening(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isSignedIn() &&
+        isValidId(docId) &&
+        docId == 'main' &&
+        isValidSiteListening(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt']) &&
+        isAdmin();
     }
   }
 }

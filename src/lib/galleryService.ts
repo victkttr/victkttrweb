@@ -20,12 +20,15 @@ import {
   type GalleryVisibility,
   type SiteProfile,
 } from '../types/gallery';
+import type { SpotifyPublicPayload } from '../types/spotify';
 import { filterPublicFeed, sortUnifiedFeed } from './feedOrder';
 import { normalizeSiteProfile, sanitizeProfileForSave } from './profileHelpers';
 
 const PROFILE_COLLECTION = 'site_profile';
 const PROFILE_DOC_ID = 'main';
 const ITEMS_COLLECTION = 'gallery_items';
+const LISTENING_COLLECTION = 'site_listening';
+const LISTENING_DOC_ID = 'main';
 
 function sanitizeString(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
@@ -319,5 +322,50 @@ export async function deleteGalleryItemsByIds(itemIds: string[]): Promise<number
     return uniqueIds.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, ITEMS_COLLECTION);
+  }
+}
+
+export async function savePublicSpotifyListeningToFirestore(
+  payload: SpotifyPublicPayload
+): Promise<void> {
+  const docPath = `${LISTENING_COLLECTION}/${LISTENING_DOC_ID}`;
+  const serialized = JSON.stringify(payload);
+  if (serialized.length < 2 || serialized.length > 250000) {
+    return;
+  }
+  try {
+    await setDoc(
+      doc(db, LISTENING_COLLECTION, LISTENING_DOC_ID),
+      {
+        payloadJson: serialized,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: false }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function fetchPublicSpotifyListeningFromFirestore(): Promise<SpotifyPublicPayload | null> {
+  const docPath = `${LISTENING_COLLECTION}/${LISTENING_DOC_ID}`;
+  try {
+    const snap = await getDoc(doc(db, LISTENING_COLLECTION, LISTENING_DOC_ID));
+    if (!snap.exists()) return null;
+    const raw = snap.data()?.payloadJson;
+    if (typeof raw !== 'string' || !raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SpotifyPublicPayload>;
+    if (!parsed || !parsed.taste || !Array.isArray(parsed.playlists)) return null;
+    return {
+      hasData: Boolean(parsed.hasData),
+      profileUrl: typeof parsed.profileUrl === 'string' ? parsed.profileUrl : '',
+      taste: parsed.taste,
+      playlists: parsed.playlists,
+      lastTasteSyncAt: typeof parsed.lastTasteSyncAt === 'string' ? parsed.lastTasteSyncAt : '',
+      lastPlaylistsSyncAt:
+        typeof parsed.lastPlaylistsSyncAt === 'string' ? parsed.lastPlaylistsSyncAt : '',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
   }
 }

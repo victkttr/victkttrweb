@@ -16,7 +16,7 @@ import {
   deleteGalleryItem,
   updateGalleryItem,
 } from '../../lib/galleryService';
-import { adminFetchJson, adminUploadImage } from '../../lib/adminApi';
+import { adminDeleteUploadedImage, adminFetchJson, adminUploadImage } from '../../lib/adminApi';
 import { formatEditorialDate } from '../../lib/feedOrder';
 
 interface PhotoManagerProps {
@@ -271,12 +271,7 @@ export function PhotoManager({ items, onChanged }: PhotoManagerProps) {
   async function handleDelete(item: GalleryItem) {
     await deleteGalleryItem(item.id);
 
-    const fileMatch = item.imageUrl.match(/^\/api\/uploads\/([a-f0-9-]{36}\.(jpg|png|webp|avif))$/i);
-    if (fileMatch) {
-      void adminFetchJson(`/api/admin/upload/${encodeURIComponent(fileMatch[1])}`, {
-        method: 'DELETE',
-      }).catch(() => {});
-    }
+    void adminDeleteUploadedImage(item.imageUrl).catch(() => {});
     void adminFetchJson(`/api/admin/ai/index-item/${encodeURIComponent(item.id)}`, {
       method: 'DELETE',
     }).catch(() => {});
@@ -310,7 +305,7 @@ export function PhotoManager({ items, onChanged }: PhotoManagerProps) {
                 {isUploading ? 'Enviando fotografia...' : 'Selecionar fotografia do dispositivo'}
               </span>
               <span className="text-[11px] text-neutral-500">
-                Armazenamento persistente no servidor + metadados no Firestore
+                Armazenamento persistente no Firebase Storage + metadados no Firestore
               </span>
               <input
                 type="file"

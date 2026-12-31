@@ -15,7 +15,8 @@ import {
   Unlink,
 } from 'lucide-react';
 import { adminFetchJson } from '../../lib/adminApi';
-import { formatTrackDuration } from '../../lib/spotifyMapper';
+import { savePublicSpotifyListeningToFirestore } from '../../lib/galleryService';
+import { buildPublicSpotifyPayload, formatTrackDuration } from '../../lib/spotifyMapper';
 import {
   SPOTIFY_TIME_RANGES,
   type SpotifyAdminSnapshot,
@@ -200,6 +201,21 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
     }
   }
 
+  const mirrorPublicSnapshot = useCallback(
+    async (snapshot: SpotifyAdminSnapshot, profileUrl?: string) => {
+      try {
+        const publicPayload = buildPublicSpotifyPayload(
+          snapshot,
+          profileUrl || status?.profileUrl || ''
+        );
+        await savePublicSpotifyListeningToFirestore(publicPayload);
+      } catch {
+        // Best-effort mirror to Firestore; never blocks server sync flow
+      }
+    },
+    [status?.profileUrl]
+  );
+
   async function handleSyncTaste() {
     setIsSyncingTaste(true);
     setErrorMessage('');
@@ -214,6 +230,7 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
       } else {
         await loadStatus();
       }
+      void mirrorPublicSnapshot(res.snapshot);
       const shortArtists = res.snapshot.taste.short_term.artists.length;
       const shortTracks = res.snapshot.taste.short_term.tracks.length;
       setStatusMessage(
@@ -242,6 +259,7 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
       } else {
         await loadStatus();
       }
+      void mirrorPublicSnapshot(res.snapshot);
       setStatusMessage(
         `${res.snapshot.playlists.length} playlists carregadas da sua conta (${res.snapshot.visiblePlaylistIds.length} visíveis publicamente na aba LISTENING).`
       );
@@ -278,6 +296,7 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
       } else {
         setVisibleIds(res.snapshot.visiblePlaylistIds);
       }
+      void mirrorPublicSnapshot(res.snapshot);
       setStatusMessage(
         `Visibilidade atualizada: ${res.snapshot.visiblePlaylistIds.length} ${
           res.snapshot.visiblePlaylistIds.length === 1 ? 'playlist visível' : 'playlists visíveis'
@@ -307,6 +326,7 @@ export function SpotifyManager({ onStatusChanged }: SpotifyManagerProps) {
       } else {
         await loadStatus();
       }
+      void mirrorPublicSnapshot(res.snapshot);
       setStatusMessage('Dados sincronizados do Spotify removidos da exibição pública.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Erro ao limpar dados públicos.');

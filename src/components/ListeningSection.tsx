@@ -7,6 +7,7 @@ import {
 } from '../types/spotify';
 import { formatTrackDuration } from '../lib/spotifyMapper';
 import { DEFAULT_SOCIAL_URLS } from '../lib/socialLinks';
+import { fetchPublicSpotifyListeningFromFirestore } from '../lib/galleryService';
 
 interface ListeningSectionProps {
   spotifyProfileUrl?: string;
@@ -25,11 +26,26 @@ export function ListeningSection({ spotifyProfileUrl }: ListeningSectionProps) {
       setIsLoading(true);
       setLoadError('');
       try {
-        const res = await fetch('/api/spotify/public', { cache: 'no-store' });
-        if (!res.ok) {
+        let payload: SpotifyPublicPayload | null = null;
+        try {
+          const res = await fetch('/api/spotify/public', { cache: 'no-store' });
+          if (res.ok) {
+            payload = (await res.json()) as SpotifyPublicPayload;
+          }
+        } catch {
+          // Fall through to Firestore backup below
+        }
+
+        if (!payload || !payload.hasData) {
+          const fromFirestore = await fetchPublicSpotifyListeningFromFirestore().catch(() => null);
+          if (fromFirestore && fromFirestore.hasData) {
+            payload = fromFirestore;
+          }
+        }
+
+        if (!payload) {
           throw new Error('Não foi possível carregar os dados musicais.');
         }
-        const payload = (await res.json()) as SpotifyPublicPayload;
         if (!active) return;
         setData(payload);
 

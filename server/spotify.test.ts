@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   SPOTIFY_MINIMAL_SCOPES,
   buildSpotifyAuthorizeUrl,
@@ -56,10 +59,10 @@ test('buildSpotifyAuthorizeUrl uses APP_URL callback and minimal read-only scope
 
   process.env['SPOTIFY_CLIENT_ID'] = 'sp_client_id_test';
   process.env['SPOTIFY_CLIENT_SECRET'] = 'sp_client_secret_test';
-  process.env['APP_URL'] = 'https://victkttr.example.run.app/';
+  process.env['APP_URL'] = 'https://victkttr.vercel.app/';
 
   try {
-    assert.equal(getSpotifyRedirectUri(), 'https://victkttr.example.run.app/auth/spotify/callback');
+    assert.equal(getSpotifyRedirectUri(), 'https://victkttr.vercel.app/auth/spotify/callback');
     const { url, nonce } = buildSpotifyAuthorizeUrl('owner-1');
     assert.ok(nonce.length >= 32);
 
@@ -69,7 +72,7 @@ test('buildSpotifyAuthorizeUrl uses APP_URL callback and minimal read-only scope
     assert.equal(parsed.searchParams.get('client_id'), 'sp_client_id_test');
     assert.equal(
       parsed.searchParams.get('redirect_uri'),
-      'https://victkttr.example.run.app/auth/spotify/callback'
+      'https://victkttr.vercel.app/auth/spotify/callback'
     );
     assert.equal(parsed.searchParams.get('scope'), SPOTIFY_MINIMAL_SCOPES.join(' '));
     assert.equal(parsed.searchParams.get('response_type'), 'code');
@@ -86,8 +89,12 @@ test('buildSpotifyAuthorizeUrl uses APP_URL callback and minimal read-only scope
 test('full mocked Spotify OAuth exchange, token refresh, taste sync, playlists sync, and visibility control', async () => {
   const prevId = process.env['SPOTIFY_CLIENT_ID'];
   const prevSecret = process.env['SPOTIFY_CLIENT_SECRET'];
+  const prevDataDir = process.env['VICTKTTR_DATA_DIR'];
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'victkttr-spotify-test-'));
+
   process.env['SPOTIFY_CLIENT_ID'] = 'sp_mock_id';
   process.env['SPOTIFY_CLIENT_SECRET'] = 'sp_mock_secret';
+  process.env['VICTKTTR_DATA_DIR'] = tmpDir;
 
   let refreshCount = 0;
   let expiredOnce = false;
@@ -133,7 +140,6 @@ test('full mocked Spotify OAuth exchange, token refresh, taste sync, playlists s
     }
 
     if (url.includes('/me/top/artists')) {
-      // Simulate a 401 once to prove automatic refresh + retry works end-to-end
       if (!expiredOnce) {
         expiredOnce = true;
         return new Response(JSON.stringify({ error: { status: 401, message: 'Token expired' } }), {
@@ -215,32 +221,33 @@ test('full mocked Spotify OAuth exchange, token refresh, taste sync, playlists s
   }) as typeof fetch;
 
   try {
-    const conn = await exchangeSpotifyCodeForTokens('auth_code_123', mockFetch);
-    assert.equal(conn.displayName, 'Victor Braga');
+    const { connection } = await exchangeSpotifyCodeForTokens('auth_code_123', mockFetch);
+    assert.equal(connection.displayName, 'Victor Braga');
 
-    const tasteSnap = await syncSpotifyMusicTaste(mockFetch);
+    const { snapshot: tasteSnap } = await syncSpotifyMusicTaste(mockFetch);
     assert.equal(refreshCount, 1);
     assert.equal(tasteSnap.taste.short_term.artists[0].name, 'Arctic Monkeys');
     assert.equal(tasteSnap.taste.medium_term.tracks[0].name, '505');
 
-    const plSnap = await syncSpotifyPlaylists(mockFetch);
+    const { snapshot: plSnap } = await syncSpotifyPlaylists(mockFetch);
     assert.equal(plSnap.playlists.length, 2);
     assert.deepEqual(plSnap.visiblePlaylistIds, ['plA']);
 
-    // Verify public payload exposes only visible playlist plA
-    const pub1 = getPublicSpotifyListeningData();
+    const pub1 = await getPublicSpotifyListeningData();
     assert.equal(pub1.playlists.length, 1);
     assert.equal(pub1.playlists[0].id, 'plA');
     assert.equal(pub1.playlists[0].description, 'Late night & cinema');
 
-    // Admin hides all playlists
-    saveSpotifyVisiblePlaylistIds([]);
-    const pub2 = getPublicSpotifyListeningData();
+    await saveSpotifyVisiblePlaylistIds([]);
+    const pub2 = await getPublicSpotifyListeningData();
     assert.equal(pub2.playlists.length, 0);
-    assert.equal(pub2.hasData, true); // still has music taste
+    assert.equal(pub2.hasData, true);
   } finally {
-    disconnectSpotifyAccount();
-    clearSpotifySnapshot();
+    await disconnectSpotifyAccount();
+    await clearSpotifySnapshot();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (prevDataDir === undefined) delete process.env['VICTKTTR_DATA_DIR'];
+    else process.env['VICTKTTR_DATA_DIR'] = prevDataDir;
     if (prevId === undefined) delete process.env['SPOTIFY_CLIENT_ID'];
     else process.env['SPOTIFY_CLIENT_ID'] = prevId;
     if (prevSecret === undefined) delete process.env['SPOTIFY_CLIENT_SECRET'];

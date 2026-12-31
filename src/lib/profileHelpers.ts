@@ -32,9 +32,12 @@ export function generateRandomShuffleSeed(previousSeed?: number): number {
   return next;
 }
 
-export function isSafeHttpUrl(rawUrl: string): boolean {
+export function isSafeHttpUrl(
+  rawUrl: string,
+  maxLen: number = BLUEPRINT_LIMITS.externalLinkUrlMax
+): boolean {
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.length > BLUEPRINT_LIMITS.externalLinkUrlMax) return false;
+  if (!trimmed || trimmed.length > maxLen) return false;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
@@ -147,7 +150,7 @@ export function sanitizeProfileForSave(profile: SiteProfile): Omit<SiteProfile, 
   const safeAvatar =
     rawAvatar === '' ||
     rawAvatar.startsWith('/api/uploads/') ||
-    isSafeHttpUrl(rawAvatar)
+    isSafeHttpUrl(rawAvatar, BLUEPRINT_LIMITS.urlMax)
       ? rawAvatar
       : '';
 

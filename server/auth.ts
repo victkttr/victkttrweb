@@ -1,7 +1,6 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import type { Request, Response, NextFunction } from 'express';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import firebaseAppletConfig from '../firebase-applet-config.json';
 
 const FIREBASE_JWKS_URL = new URL(
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'
@@ -9,14 +8,11 @@ const FIREBASE_JWKS_URL = new URL(
 const JWKS = createRemoteJWKSet(FIREBASE_JWKS_URL);
 
 function loadFirebaseProjectId(): string {
-  try {
-    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    const raw = fs.readFileSync(configPath, 'utf8');
-    const parsed = JSON.parse(raw) as { projectId?: string };
-    return parsed.projectId ?? '';
-  } catch {
-    return '';
-  }
+  const envProjectId = (process.env['FIREBASE_PROJECT_ID'] || '').trim();
+  if (envProjectId) return envProjectId;
+  return typeof firebaseAppletConfig.projectId === 'string'
+    ? firebaseAppletConfig.projectId.trim()
+    : '';
 }
 
 export const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
