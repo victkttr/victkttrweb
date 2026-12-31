@@ -658,16 +658,26 @@ export function PinterestManager({ items, profile, onChanged }: PinterestManager
         {!isLoadingStatus && status && !status.configured && (
           <div
             role="alert"
-            className="text-xs text-neutral-800 bg-neutral-100 border border-neutral-300 p-4 leading-relaxed"
+            className="text-xs text-neutral-800 bg-neutral-100 border border-neutral-300 p-4 leading-relaxed space-y-1.5"
           >
-            O servidor ainda não detectou{' '}
-            {!status.hasClientId && <code className="font-mono font-medium">PINTEREST_CLIENT_ID</code>}
-            {!status.hasClientId && !status.hasClientSecret && ' nem '}
-            {!status.hasClientSecret && (
-              <code className="font-mono font-medium">PINTEREST_CLIENT_SECRET</code>
-            )}{' '}
-            nas variáveis de ambiente. Verifique em <strong>Settings &gt; Secrets</strong> no AI
-            Studio (sem espaços extras no nome) e recarregue o aplicativo.
+            <p>
+              O servidor ainda não detectou{' '}
+              {!status.hasClientId && (
+                <code className="font-mono font-medium">PINTEREST_CLIENT_ID</code>
+              )}
+              {!status.hasClientId && !status.hasClientSecret && ' nem '}
+              {!status.hasClientSecret && (
+                <code className="font-mono font-medium">PINTEREST_CLIENT_SECRET</code>
+              )}{' '}
+              nas variáveis de ambiente em execução.
+            </p>
+            <p className="text-neutral-600">
+              Na Vercel, cadastre essas chaves em{' '}
+              <strong>Project Settings → Environment Variables</strong> marcando o ambiente{' '}
+              <strong>Production</strong> (sem espaços extras no nome) e execute um{' '}
+              <strong>Redeploy</strong>. Confirme também que a Redirect URI acima está cadastrada
+              no app do Pinterest Developers.
+            </p>
           </div>
         )}
 

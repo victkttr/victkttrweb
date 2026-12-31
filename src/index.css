@@ -19,6 +19,11 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  #root:empty {
+    min-height: 100vh;
+    background-color: #060606;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     html {
       scroll-behavior: auto;
@@ -31,3 +36,20 @@
     }
   }
 }
+
+@keyframes victkttrEmblemBreath {
+  0%,
+  100% {
+    opacity: 0.86;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.022);
+  }
+}
+
+.victkttr-boot-emblem {
+  animation: victkttrEmblemBreath 2.6s ease-in-out infinite;
+}
+

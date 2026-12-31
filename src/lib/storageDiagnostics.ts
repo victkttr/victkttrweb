@@ -43,6 +43,8 @@ export function classifyFirebaseStorageError(
       ? (err as {
           code?: unknown;
           message?: unknown;
+          status_?: unknown;
+          status?: unknown;
           customData?: { serverResponse?: unknown };
           serverResponse?: unknown;
         })
@@ -57,14 +59,24 @@ export function classifyFirebaseStorageError(
       ? errObj.serverResponse
       : '';
 
+  const directStatus =
+    typeof errObj.status_ === 'number' && errObj.status_ >= 400
+      ? errObj.status_
+      : typeof errObj.status === 'number' && errObj.status >= 400
+      ? errObj.status
+      : null;
+
   const httpStatus =
+    directStatus ??
     extractHttpStatusFromServerResponse(serverResponse) ??
     extractHttpStatusFromServerResponse(message);
 
   const safeBucket = normalizeStorageBucketName(bucket) || 'não configurado';
+  const mentionsNotFound = /\bnot\s+found\b/i.test(`${serverResponse} ${message}`);
 
   if (
     httpStatus === 404 ||
+    mentionsNotFound ||
     code === 'storage/bucket-not-found' ||
     code === 'storage/project-not-found' ||
     code === 'storage/object-not-found'

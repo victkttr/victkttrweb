@@ -43,3 +43,17 @@ test('classifyFirebaseStorageError distinguishes 403 unauthorized and 401 unauth
   assert.equal(unauth.httpStatus, 401);
   assert.match(unauth.userMessage, /HTTP 401/);
 });
+
+test('classifyFirebaseStorageError reads Firebase SDK status_ 404 when serverResponse is empty', () => {
+  const result = classifyFirebaseStorageError(
+    {
+      code: 'storage/unknown',
+      status_: 404,
+      message: 'Firebase Storage: An unknown error occurred.',
+    },
+    'ethereal-instrument-nvk22.firebasestorage.app'
+  );
+  assert.equal(result.httpStatus, 404);
+  assert.match(result.userMessage, /HTTP 404/);
+});
+

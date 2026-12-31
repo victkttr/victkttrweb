@@ -27,6 +27,15 @@ import { VictkttrEmblem } from './VictkttrEmblem';
 import { MediaLightbox } from './MediaLightbox';
 import { SearchOverlay } from './SearchOverlay';
 import { ListeningSection } from './ListeningSection';
+import { InitialLoader, type BootLoaderStage } from './InitialLoader';
+import {
+  CRITICAL_INITIAL_IMAGE_COUNT,
+  MASTER_BOOT_TIMEOUT_MS,
+  computeBootProgress,
+  preloadCriticalImages,
+  selectCriticalImageUrls,
+  waitForDocumentFonts,
+} from '../lib/bootLoader';
 
 type ActiveOverlay = 'none' | 'search' | 'archive' | 'info' | 'mobile-menu';
 type ProfileTab = 'recent' | 'gallery' | 'listening' | 'pins';
@@ -48,9 +57,77 @@ export function PublicGallery() {
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>('none');
   const [selectedItem, setSelectedItem] = useState<GalleryItem | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [bootStage, setBootStage] = useState<BootLoaderStage>('loading');
+  const [bootProgress, setBootProgress] = useState(14);
+
+  useEffect(() => {
+    if (bootStage !== 'loading') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [bootStage]);
 
   useEffect(() => {
     let cancelled = false;
+    let revealed = false;
+    const controller = new AbortController();
+    let revealDelayTimer: ReturnType<typeof setTimeout> | null = null;
+    let doneTimer: ReturnType<typeof setTimeout> | null = null;
+
+    let dataReady = false;
+    let settledImages = 0;
+    let totalImages = 0;
+    let fontsReady = false;
+
+    const pushProgress = (ready = false) => {
+      if (cancelled) return;
+      const next = computeBootProgress({
+        dataReady,
+        settledImages,
+        totalImages,
+        fontsReady,
+        ready,
+      });
+      setBootProgress((prev) => (ready ? 100 : Math.max(prev, next)));
+    };
+
+    const beginReveal = () => {
+      if (cancelled || revealed) return;
+      revealed = true;
+      clearTimeout(masterTimer);
+      pushProgress(true);
+
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      if (prefersReducedMotion) {
+        setBootStage('done');
+        return;
+      }
+
+      revealDelayTimer = setTimeout(() => {
+        if (cancelled) return;
+        setBootStage('exiting');
+        doneTimer = setTimeout(() => {
+          if (cancelled) return;
+          setBootStage('done');
+        }, 520);
+      }, 150);
+    };
+
+    const masterTimer = setTimeout(() => {
+      controller.abort();
+      beginReveal();
+    }, MASTER_BOOT_TIMEOUT_MS);
+
+    const fontsPromise = waitForDocumentFonts().then(() => {
+      fontsReady = true;
+      pushProgress();
+    });
 
     async function loadGallery() {
       setIsLoading(true);
@@ -60,23 +137,58 @@ export function PublicGallery() {
           fetchSiteProfile(),
           fetchPublicGalleryItems(),
         ]);
-        if (!cancelled) {
-          setProfile(fetchedProfile);
-          setItems(fetchedItems);
-        }
+        if (cancelled) return;
+
+        setProfile(fetchedProfile);
+        setItems(fetchedItems);
+        setIsLoading(false);
+
+        const initialOrdered = orderGalleryFeed(fetchedItems, {
+          pinOrderMode: fetchedProfile.pinOrderMode,
+          pinShuffleSeed: fetchedProfile.pinShuffleSeed,
+        });
+        const criticalUrls = selectCriticalImageUrls(
+          fetchedProfile.avatarUrl,
+          initialOrdered,
+          CRITICAL_INITIAL_IMAGE_COUNT
+        );
+
+        dataReady = true;
+        totalImages = criticalUrls.length;
+        pushProgress();
+
+        await Promise.all([
+          preloadCriticalImages(criticalUrls, {
+            signal: controller.signal,
+            onProgress: (settled, total) => {
+              settledImages = settled;
+              totalImages = total;
+              pushProgress();
+            },
+          }),
+          fontsPromise,
+        ]);
       } catch (err) {
         if (!cancelled) {
           console.error('Public gallery load error:', err);
           setLoadError('Não foi possível carregar o acervo neste momento.');
+          setIsLoading(false);
+          dataReady = true;
+          pushProgress();
+          await fontsPromise;
         }
       } finally {
-        if (!cancelled) setIsLoading(false);
+        beginReveal();
       }
     }
 
     void loadGallery();
     return () => {
       cancelled = true;
+      controller.abort();
+      clearTimeout(masterTimer);
+      if (revealDelayTimer) clearTimeout(revealDelayTimer);
+      if (doneTimer) clearTimeout(doneTimer);
     };
   }, []);
 
@@ -123,6 +235,8 @@ export function PublicGallery() {
 
   return (
     <div className="min-h-screen bg-white text-black">
+      <InitialLoader stage={bootStage} progress={bootProgress} />
+
       {/* Desktop Left Pure Black VSCO-faithful Sidebar */}
       <aside
         aria-label="Navegação principal"
@@ -460,13 +574,14 @@ export function PublicGallery() {
           ) : (
             <section aria-label="Galeria visual">
               <div className={gridClassName}>
-                {visibleItems.map((item) => {
+                {visibleItems.map((item, idx) => {
                   const isPin = item.type === 'pinterest_pin';
                   const isVideo = item.mediaType === 'video';
                   const safeImg = isSafeMediaOrLinkUrl(item.imageUrl) ? item.imageUrl : '';
                   const imgFailed = failedImages[item.id];
                   const aspect = item.aspectRatio || (isVideo ? 0.5625 : 0.75);
                   const hoverLabel = item.title || (isPin ? item.boardName : '');
+                  const isAboveTheFold = idx < CRITICAL_INITIAL_IMAGE_COUNT;
 
                   return (
                     <article
@@ -494,7 +609,8 @@ export function PublicGallery() {
                                 ? `Pin salvo${item.boardName ? ` em ${item.boardName}` : ''}`
                                 : 'Fotografia de victkttr')
                             }
-                            loading="lazy"
+                            loading={isAboveTheFold ? 'eager' : 'lazy'}
+                            fetchPriority={idx < 4 ? 'high' : 'auto'}
                             referrerPolicy="no-referrer"
                             onError={() =>
                               setFailedImages((prev) => ({ ...prev, [item.id]: true }))
