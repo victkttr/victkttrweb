@@ -6,7 +6,7 @@ import * as esbuild from 'esbuild';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const entryFile = path.join(rootDir, 'server', 'vercelEntry.ts');
-const outFile = path.join(rootDir, 'api', 'index.mjs');
+const outFile = path.join(rootDir, 'api', 'index.js');
 const packageJsonPath = path.join(rootDir, 'package.json');
 
 function getPackageBaseName(specifier) {
@@ -41,7 +41,7 @@ async function buildVercelApi() {
 
   const outputMeta = Object.values(result.metafile.outputs)[0];
   if (!outputMeta) {
-    throw new Error('esbuild did not produce api/index.mjs output metadata.');
+    throw new Error('esbuild did not produce api/index.js output metadata.');
   }
 
   const externalImports = outputMeta.imports
@@ -54,7 +54,7 @@ async function buildVercelApi() {
   );
   if (unresolvedLocal.length > 0) {
     throw new Error(
-      `Bundle api/index.mjs contains unresolved local imports: ${unresolvedLocal.join(', ')}`
+      `Bundle api/index.js contains unresolved local imports: ${unresolvedLocal.join(', ')}`
     );
   }
 
@@ -69,7 +69,7 @@ async function buildVercelApi() {
   }
   if (missingDeps.length > 0) {
     throw new Error(
-      `Bundle api/index.mjs imports packages not in package.json dependencies: ${missingDeps.join(', ')}`
+      `Bundle api/index.js imports packages not in package.json dependencies: ${missingDeps.join(', ')}`
     );
   }
 
@@ -82,13 +82,13 @@ async function buildVercelApi() {
   );
   if (leakedMatches.length > 0) {
     throw new Error(
-      `Static scan found local relative imports in api/index.mjs: ${leakedMatches.join(', ')}`
+      `Static scan found local relative imports in api/index.js: ${leakedMatches.join(', ')}`
     );
   }
 
   const sizeKb = (outputMeta.bytes / 1024).toFixed(1);
   console.log(
-    `[build-api] Built api/index.mjs (${sizeKb} KB, ${externalImports.length} verified external imports, 0 local imports)`
+    `[build-api] Built api/index.js (${sizeKb} KB, ${externalImports.length} verified external imports, 0 local imports)`
   );
 }
 

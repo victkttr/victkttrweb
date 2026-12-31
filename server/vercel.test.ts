@@ -26,7 +26,7 @@ function startEphemeralServer(handler: http.RequestListener): Promise<{ server: 
   });
 }
 
-test('vercel.json is valid and maps api/index.mjs, /api/*, /auth/*, and SPA fallback properly', () => {
+test('vercel.json is valid and maps api/index.js, /api/*, /auth/*, and SPA fallback properly', () => {
   const raw = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8');
   const parsed = JSON.parse(raw) as {
     buildCommand?: string;
@@ -37,8 +37,12 @@ test('vercel.json is valid and maps api/index.mjs, /api/*, /auth/*, and SPA fall
 
   assert.equal(parsed.buildCommand, 'npm run build');
   assert.equal(parsed.outputDirectory, 'dist');
-  assert.ok(parsed.functions?.['api/index.mjs']);
-  assert.equal(parsed.functions?.['api/index.mjs']?.maxDuration, 60);
+  assert.ok(parsed.functions?.['api/index.js']);
+  assert.equal(parsed.functions?.['api/index.js']?.maxDuration, 60);
+
+  // Ensure only api/index.js exists inside api/ (no conflicting .ts or .mjs entrypoints)
+  const apiEntries = fs.readdirSync(path.resolve(process.cwd(), 'api')).sort();
+  assert.deepEqual(apiEntries, ['index.js']);
 
   const rewrites = parsed.rewrites ?? [];
   assert.equal(rewrites[0]?.source, '/api/(.*)');
@@ -49,21 +53,29 @@ test('vercel.json is valid and maps api/index.mjs, /api/*, /auth/*, and SPA fall
   assert.equal(rewrites[2]?.destination, '/index.html');
 });
 
-test('bundled api/index.mjs has zero local imports and runs in an isolated /var/task-like Node ESM environment', () => {
-  const bundlePath = path.resolve(process.cwd(), 'api', 'index.mjs');
-  assert.ok(fs.existsSync(bundlePath), 'Expected api/index.mjs to exist (run npm run build:api)');
+test('bundled api/index.js has zero local imports and runs in an isolated /var/task-like Node ESM environment', () => {
+  const bundlePath = path.resolve(process.cwd(), 'api', 'index.js');
+  assert.ok(fs.existsSync(bundlePath), 'Expected api/index.js to exist (run npm run build:api)');
 
   const bundleCode = fs.readFileSync(bundlePath, 'utf8');
   const localImportRegex =
     /(?:^|\n)\s*(?:import|export)\b[^;\n]*\bfrom\s*['"](\.\.?\/[^'"]+)['"]|(?:^|\n)\s*import\s*['"](\.\.?\/[^'"]+)['"]/g;
   const localMatches = [...bundleCode.matchAll(localImportRegex)];
-  assert.equal(localMatches.length, 0, `Unexpected local relative imports in api/index.mjs`);
+  assert.equal(localMatches.length, 0, `Unexpected local relative imports in api/index.js`);
 
-  // Simulate Vercel /var/task layout: ONLY api/index.mjs + node_modules (NO server/ or src/)
+  // Simulate Vercel /var/task layout: ONLY package.json (type:module) + api/index.js + data/uploads + node_modules (NO server/ or src/)
   const simTaskDir = fs.mkdtempSync(path.join(os.tmpdir(), 'victkttr-var-task-'));
   try {
     fs.mkdirSync(path.join(simTaskDir, 'api'), { recursive: true });
-    fs.copyFileSync(bundlePath, path.join(simTaskDir, 'api', 'index.mjs'));
+    fs.copyFileSync(bundlePath, path.join(simTaskDir, 'api', 'index.js'));
+    fs.copyFileSync(
+      path.resolve(process.cwd(), 'package.json'),
+      path.join(simTaskDir, 'package.json')
+    );
+    const uploadsSrc = path.resolve(process.cwd(), 'data', 'uploads');
+    if (fs.existsSync(uploadsSrc)) {
+      fs.cpSync(uploadsSrc, path.join(simTaskDir, 'data', 'uploads'), { recursive: true });
+    }
     fs.symlinkSync(
       path.resolve(process.cwd(), 'node_modules'),
       path.join(simTaskDir, 'node_modules'),
@@ -74,9 +86,9 @@ test('bundled api/index.mjs has zero local imports and runs in an isolated /var/
       import http from 'node:http';
       import { pathToFileURL } from 'node:url';
 
-      const mod = await import(pathToFileURL(${JSON.stringify(path.join(simTaskDir, 'api', 'index.mjs'))}).href);
+      const mod = await import(pathToFileURL(${JSON.stringify(path.join(simTaskDir, 'api', 'index.js'))}).href);
       if (typeof mod.default !== 'function') {
-        throw new Error('Default export of api/index.mjs is not an Express handler function');
+        throw new Error('Default export of api/index.js is not an Express handler function');
       }
 
       const server = http.createServer(mod.default);
@@ -92,6 +104,7 @@ test('bundled api/index.mjs has zero local imports and runs in an isolated /var/
           ['/api/spotify/public', 200],
           ['/auth/callback?code=x&state=bad', 400],
           ['/auth/spotify/callback?code=x&state=bad', 400],
+          ['/api/uploads/05915df1-116e-4297-b288-ffccc297877f.jpg', 200],
           ['/api/nonexistent-route', 404],
         ];
         for (const [route, expected] of checks) {
